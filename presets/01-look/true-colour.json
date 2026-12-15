@@ -1,0 +1,11 @@
+{
+  "pixel": 5,
+  "bloomThreshold": 0.68,
+  "bloomStrength": 1.0,
+  "bloomRadius": 3,
+  "bloomTint": "#ffffff",
+  "dither": "bayer4",
+  "ditherAmount": 1,
+  "paletteMode": "levels",
+  "levels": 5
+}

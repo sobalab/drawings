@@ -1,0 +1,111 @@
+:root {
+  --bg: #07080b;
+  --ink: #c9d3c4;
+  --dim: #5d6660;
+  --accent: #b6f29a;
+  --rec: #ff4d4d;
+  --mono: ui-monospace, 'SF Mono', 'JetBrains Mono', Menlo, monospace;
+}
+
+* { box-sizing: border-box; }
+
+html, body {
+  margin: 0;
+  height: 100%;
+  background: var(--bg);
+  color: var(--ink);
+  font: 11px/1.5 var(--mono);
+  overflow: hidden;
+}
+
+body {
+  display: grid;
+  place-items: center;
+}
+
+.stage {
+  display: block;
+  background: #000;
+  box-shadow: 0 0 0 1px #ffffff10, 0 30px 80px #000c;
+}
+
+body.recording .stage { box-shadow: 0 0 0 1px var(--rec), 0 30px 80px #000c; }
+
+/* ---- HUD ---- */
+.hud {
+  position: fixed;
+  left: 16px;
+  bottom: 14px;
+  display: grid;
+  gap: 4px;
+  pointer-events: none;
+  max-width: calc(50vw - 300px);
+  min-width: 220px;
+}
+.hud-title {
+  color: var(--ink);
+  text-decoration: none;
+  pointer-events: auto;
+  letter-spacing: 0.02em;
+}
+.hud-title:hover { color: var(--accent); }
+.hud-status { color: var(--dim); }
+.hud-keys {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 12px;
+  color: var(--dim);
+}
+kbd {
+  font: inherit;
+  color: var(--ink);
+  border: 1px solid #ffffff22;
+  border-radius: 3px;
+  padding: 0 4px;
+}
+.hud.flashing::after {
+  content: attr(data-flash);
+  color: var(--accent);
+}
+
+.badge {
+  position: fixed;
+  top: 14px;
+  left: 16px;
+  letter-spacing: 0.08em;
+}
+.badge.raw { color: #fff; }
+.badge.rec { color: var(--rec); animation: blink 1s steps(2) infinite; }
+@keyframes blink { 50% { opacity: 0.35; } }
+
+.drop {
+  position: fixed;
+  inset: 12px;
+  border: 1px dashed var(--accent);
+  display: grid;
+  place-items: center;
+  color: var(--accent);
+  font-size: 14px;
+  background: #07080bcc;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.15s;
+}
+.drop.on { opacity: 1; }
+
+body.clean .hud,
+body.clean .lil-gui.lil-root { display: none; }
+
+/* ---- lil-gui, quieter ---- */
+.lil-gui {
+  --background-color: #0d0f12;
+  --widget-color: #1a1e22;
+  --hover-color: #23292e;
+  --focus-color: #2b3238;
+  --number-color: var(--accent);
+  --string-color: var(--accent);
+  --title-background-color: #0a0c0e;
+  --font-family: var(--mono);
+  --font-size: 11px;
+}
+.lil-gui.lil-root { max-height: calc(100vh - 16px); overflow-y: auto; }

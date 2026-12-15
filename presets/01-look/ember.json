@@ -1,0 +1,22 @@
+{
+  "pixel": 6,
+  "contrast": 1.25,
+  "bloomThreshold": 0.6,
+  "bloomStrength": 1.4,
+  "bloomRadius": 4,
+  "bloomSpread": 1.3,
+  "bloomTint": "#ffd2a0",
+  "dither": "bayer4",
+  "paletteMode": "ramp",
+  "paletteCount": 8,
+  "palette": [
+    "#0a0608",
+    "#1c0d14",
+    "#3a1420",
+    "#6b2224",
+    "#a8452a",
+    "#e07a3a",
+    "#f6c47a",
+    "#fff4dc"
+  ]
+}

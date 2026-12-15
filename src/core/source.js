@@ -48,7 +48,7 @@ const DEMO_FRAG = /* glsl */ `
     float ground = 0.36 + 0.07 * sin(p.x * 2.2 + 0.5) + 0.05 * fbm(vec2(p.x * 4.0, 1.0));
     float inGround = smoothstep(ground + 0.004, ground - 0.004, p.y);
     float moss = fbm(p * vec2(18.0, 26.0));
-    vec3 groundCol = mix(vec3(0.03, 0.08, 0.07), vec3(0.12, 0.28, 0.16), moss);
+    vec3 groundCol = mix(vec3(0.05, 0.14, 0.10), vec3(0.22, 0.46, 0.24), moss);
     groundCol *= 0.6 + 0.6 * smoothstep(ground - 0.25, ground, p.y);
     col = mix(col, groundCol, inGround);
 

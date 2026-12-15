@@ -13,19 +13,33 @@ const COMMON = /* glsl */ `
   float luma(vec3 c) { return dot(c, vec3(0.2126, 0.7152, 0.0722)); }
 `;
 
-// Maps a point on the output frame (0..1) to source UV with "cover" fit, zoom and pan.
+// Maps a point on the output frame (0..1) to source UV with fit (cover/contain), zoom and pan.
 const COVER = /* glsl */ `
-  uniform float uSrcAspect;
-  uniform float uOutAspect;
+  uniform vec2 uFrameScale; // from frameScale() below
   uniform float uZoom;
   uniform vec2 uPan;
   vec2 coverUV(vec2 uvOut) {
-    vec2 p = uvOut - 0.5;
-    if (uOutAspect > uSrcAspect) p.y *= uSrcAspect / uOutAspect;
-    else p.x *= uOutAspect / uSrcAspect;
-    return p / uZoom + 0.5 + uPan;
+    return (uvOut - 0.5) * uFrameScale / uZoom + 0.5 + uPan;
   }
 `;
+
+/**
+ * How much of the source (in source UV) one unit of output UV spans, before zoom.
+ * cover: fills the frame and crops; contain: shows the whole source with black bars.
+ */
+/** In cover mode, keeps the pan inside the footage so no empty edge shows. */
+export function clampPan(p, scale) {
+  if (p.fit !== 'cover') return [p.panX, p.panY];
+  return [p.panX, p.panY].map((v, i) => {
+    const lim = Math.max(0, 0.5 - scale[i] / (2 * p.zoom));
+    return Math.min(lim, Math.max(-lim, v));
+  });
+}
+
+export function frameScale(srcAspect, outAspect, fit = 'cover') {
+  const outWider = outAspect > srcAspect;
+  return (fit === 'cover') !== outWider ? [outAspect / srcAspect, 1] : [1, srcAspect / outAspect];
+}
 
 const DOWNSAMPLE_FRAG = COMMON + COVER + /* glsl */ `
   uniform sampler2D uSrc;
@@ -63,13 +77,41 @@ const DOWNSAMPLE_FRAG = COMMON + COVER + /* glsl */ `
   }
 `;
 
+// Box-averages FACTOR×FACTOR grid cells into one: a coarse map of local brightness.
+const BOX_FRAG = COMMON + /* glsl */ `
+  uniform sampler2D uSrc;
+  uniform vec2 uSrcSize;
+  uniform float uFactor;
+  void main() {
+    vec2 origin = floor(gl_FragCoord.xy) * uFactor;
+    vec3 acc = vec3(0.0);
+    float n = 0.0;
+    for (float j = 0.0; j < 16.0; j++) {
+      if (j >= uFactor) break;
+      for (float i = 0.0; i < 16.0; i++) {
+        if (i >= uFactor) break;
+        vec2 px = origin + vec2(i, j) + 0.5;
+        if (px.x < uSrcSize.x && px.y < uSrcSize.y) { acc += texture2D(uSrc, px / uSrcSize).rgb; n++; }
+      }
+    }
+    gl_FragColor = vec4(acc / max(n, 1.0), 1.0);
+  }
+`;
+
+// Picks what glows. adaptive = 0: anything above the threshold. adaptive = 1: only
+// what is brighter than its surroundings (0.5 = same as its neighbourhood), so a
+// bright wall stays put while eyes, glints and light sources bloom.
 const BRIGHT_FRAG = COMMON + /* glsl */ `
   uniform sampler2D uSrc;
-  uniform float uThreshold, uKnee;
+  uniform sampler2D uMean;
+  uniform float uThreshold, uKnee, uAdaptive;
   void main() {
     vec3 c = texture2D(uSrc, vUv).rgb;
     float l = max(max(c.r, c.g), c.b);
-    float w = smoothstep(uThreshold - uKnee, uThreshold + uKnee, l);
+    vec3 m = texture2D(uMean, vUv).rgb;
+    float lm = max(max(m.r, m.g), m.b);
+    float key = mix(l, l - lm + 0.5, uAdaptive);
+    float w = smoothstep(uThreshold - uKnee, uThreshold + uKnee, key);
     gl_FragColor = vec4(c * w, 1.0);
   }
 `;
@@ -188,8 +230,7 @@ export class Look {
     const v2 = () => ({ value: new THREE.Vector2() });
     this.down = shader(DOWNSAMPLE_FRAG, {
       uSrc: { value: null },
-      uSrcAspect: { value: 1 },
-      uOutAspect: { value: 1 },
+      uFrameScale: v2(),
       uZoom: { value: 1 },
       uPan: v2(),
       uOutSize: v2(),
@@ -203,10 +244,13 @@ export class Look {
       uBlacks: { value: 0 },
       uGamma: { value: 1 },
     });
+    this.box = shader(BOX_FRAG, { uSrc: { value: null }, uSrcSize: v2(), uFactor: { value: 8 } });
     this.bright = shader(BRIGHT_FRAG, {
       uSrc: { value: null },
+      uMean: { value: null },
       uThreshold: { value: 0.6 },
       uKnee: { value: 0.2 },
+      uAdaptive: { value: 0 },
     });
     this.blur = shader(BLUR_FRAG, { uSrc: { value: null }, uDir: v2() });
     this.composite = shader(COMPOSITE_FRAG, {
@@ -237,7 +281,12 @@ export class Look {
     const lowH = Math.ceil(outH / px);
     Object.assign(s, { outW, outH, px, lowW, lowH });
     s.offset = new THREE.Vector2((outW - lowW * px) / 2, (outH - lowH * px) / 2);
-    for (const k of ['base', 'bloomA', 'bloomB', 'out']) this[k]?.dispose();
+    for (const k of ['base', 'bloomA', 'bloomB', 'out', 'meanA', 'meanB']) this[k]?.dispose();
+    s.meanFactor = 8;
+    s.meanW = Math.ceil(lowW / s.meanFactor);
+    s.meanH = Math.ceil(lowH / s.meanFactor);
+    this.meanA = makeTarget(s.meanW, s.meanH);
+    this.meanB = makeTarget(s.meanW, s.meanH);
     this.base = makeTarget(lowW, lowH);
     this.bloomA = makeTarget(lowW, lowH);
     this.bloomB = makeTarget(lowW, lowH);
@@ -255,10 +304,10 @@ export class Look {
     const r = this.renderer;
     const d = this.down.uniforms;
     d.uSrc.value = texture;
-    d.uSrcAspect.value = srcAspect;
-    d.uOutAspect.value = out.width / out.height;
+    const scale = frameScale(srcAspect, out.width / out.height, p.fit);
+    d.uFrameScale.value.set(...scale);
     d.uZoom.value = p.zoom;
-    d.uPan.value.set(p.panX, p.panY);
+    d.uPan.value.set(...clampPan(p, scale));
     d.uOutSize.value.set(out.width, out.height);
 
     if (raw) {
@@ -278,7 +327,7 @@ export class Look {
     // 1. grade + downsample onto the grid
     d.uOffset.value.copy(s.offset);
     d.uPx.value = px;
-    d.uTaps.value = Math.min(8, Math.max(1, Math.round(px / 2)));
+    d.uTaps.value = Math.min(8, Math.max(2, px)); // dense sampling keeps fine texture (fur, grain) from crawling
     d.uGrade.value = true;
     d.uExposure.value = p.exposure;
     d.uContrast.value = p.contrast;
@@ -288,12 +337,28 @@ export class Look {
     runPass(r, this.down, this.base);
 
     // 2. bloom at grid resolution
+    const bl = this.blur.uniforms;
+    if (p.bloomAdaptive > 0) {
+      // local brightness: box-average onto a coarse grid, then soften it
+      const bx = this.box.uniforms;
+      bx.uSrc.value = this.base.texture;
+      bx.uSrcSize.value.set(s.lowW, s.lowH);
+      bx.uFactor.value = s.meanFactor;
+      runPass(r, this.box, this.meanA);
+      bl.uSrc.value = this.meanA.texture;
+      bl.uDir.value.set(1 / s.meanW, 0);
+      runPass(r, this.blur, this.meanB);
+      bl.uSrc.value = this.meanB.texture;
+      bl.uDir.value.set(0, 1 / s.meanH);
+      runPass(r, this.blur, this.meanA);
+    }
     const b = this.bright.uniforms;
     b.uSrc.value = this.base.texture;
+    b.uMean.value = this.meanA.texture;
     b.uThreshold.value = p.bloomThreshold;
     b.uKnee.value = p.bloomKnee;
+    b.uAdaptive.value = p.bloomAdaptive ?? 0;
     runPass(r, this.bright, this.bloomA);
-    const bl = this.blur.uniforms;
     for (let i = 0; i < p.bloomRadius; i++) {
       const spread = p.bloomSpread * (1 + i * 0.5);
       bl.uSrc.value = this.bloomA.texture;
@@ -331,6 +396,7 @@ export class Look {
 }
 
 export const DEFAULT_LOOK = {
+  fit: 'cover',
   zoom: 1,
   panX: 0,
   panY: 0,
@@ -339,12 +405,13 @@ export const DEFAULT_LOOK = {
   contrast: 1.1,
   saturation: 1,
   blacks: 0.02,
-  gamma: 1,
-  bloomThreshold: 0.55,
-  bloomKnee: 0.2,
-  bloomStrength: 1.4,
+  gamma: 0.8,
+  bloomThreshold: 0.68,
+  bloomKnee: 0.25,
+  bloomStrength: 1.0,
   bloomRadius: 3,
   bloomSpread: 1,
+  bloomAdaptive: 0,
   bloomTint: '#d8ffe0',
   dither: 'bayer4',
   ditherAmount: 1,

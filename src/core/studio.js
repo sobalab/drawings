@@ -1,0 +1,359 @@
+import GUI from 'lil-gui';
+import { ASPECTS, createStage } from './stage.js';
+import { Source } from './source.js';
+import { DITHER_PATTERNS, Look, MAX_PALETTE, PALETTE_MODES, clampPan, frameScale } from './look.js';
+import { Presets, downloadBlob } from './presets.js';
+import { Recorder, stamp } from './record.js';
+import './ui.css';
+
+/**
+ * The shared harness every study runs in: stage, source, the look, GUI, presets,
+ * recording, A/B compare and keyboard shortcuts.
+ *
+ * @param {object} cfg
+ * @param {string} cfg.id            e.g. '01-look'
+ * @param {string} cfg.title
+ * @param {object} cfg.defaults      full param set (look params + the study's own)
+ * @param {Record<string, any>} cfg.presets   import.meta.glob of this study's preset JSON
+ * @param {string} [cfg.defaultPreset]
+ * @param {(gui: GUI, params: object) => void} [cfg.addControls]  study-specific knobs
+ * @param {(ctx: object) => {texture: any, aspect: number} | void} [cfg.draw]
+ *        Per frame, before the look. Return the frame to treat; default is the source as-is.
+ */
+const FRAMING = ['aspect', 'fit', 'zoom', 'panX', 'panY'];
+
+export function createStudio(cfg) {
+  const root = document.body;
+  const stage = createStage(root);
+  const source = new Source(stage.renderer);
+  const look = new Look(stage.renderer);
+  const recorder = new Recorder(stage.canvas);
+  const presets = new Presets(cfg.id, cfg.presets, cfg.defaults);
+
+  // ---- state -------------------------------------------------------------
+  const last = presets.loadLast();
+  const startName = last?.presetName ?? cfg.defaultPreset ?? presets.names()[0];
+  const params = presets.get(startName) ?? structuredClone(cfg.defaults);
+  if (last?.params) Object.assign(params, last.params);
+  const ui = {
+    preset: startName,
+    aspect: params.aspect ?? '9:16',
+    raw: false,
+    recordSeconds: 6,
+    recordFps: 60,
+    restartOnRecord: true,
+  };
+  params.aspect = ui.aspect;
+  stage.setAspect(ui.aspect, source.aspect);
+
+  // ---- HUD -----------------------------------------------------------------
+  const hud = el('div', 'hud');
+  const status = el('div', 'hud-status');
+  const keys = el('div', 'hud-keys');
+  keys.innerHTML = [
+    ['space', 'raw / treated'],
+    ['P', 'play / pause'],
+    ['0', 'restart'],
+    ['[ ]', 'pixel size'],
+    ['R', 'record'],
+    ['S', 'still'],
+    ['H', 'hide ui'],
+  ]
+    .map(([k, v]) => `<span><kbd>${k}</kbd> ${v}</span>`)
+    .join('');
+  const title = el('a', 'hud-title');
+  title.href = '../../';
+  title.textContent = `← ${cfg.title}`;
+  hud.append(title, status, keys);
+  const badge = el('div', 'badge');
+  const drop = el('div', 'drop');
+  drop.textContent = 'drop a video or image';
+  root.append(hud, badge, drop);
+
+  const fileInput = el('input');
+  fileInput.type = 'file';
+  fileInput.accept = 'video/*,image/*';
+  fileInput.hidden = true;
+  fileInput.onchange = () => fileInput.files[0] && loadFile(fileInput.files[0]);
+  root.append(fileInput);
+
+  // ---- GUI ---------------------------------------------------------------
+  const gui = new GUI({ title: cfg.title, width: 280 });
+  const persist = () => {
+    presets.saveLast(ui.preset, params);
+    saveFraming();
+  };
+  gui.onFinishChange(persist);
+
+  const fPreset = gui.addFolder('Preset');
+  let presetCtl;
+  const buildPresetCtl = () => {
+    presetCtl?.destroy();
+    presetCtl = fPreset.add(ui, 'preset', presets.names()).name('load').onChange(applyPreset);
+    presetCtl.domElement.parentElement.prepend(presetCtl.domElement); // keep the dropdown on top
+  };
+  const presetActions = {
+    save() {
+      const name = prompt('Name this preset', ui.preset.replace(/^★ /, '') + ' 2');
+      if (!name) return;
+      ui.preset = presets.saveLocal(name.trim(), params);
+      buildPresetCtl();
+      persist();
+    },
+    revert() {
+      applyPreset(ui.preset);
+    },
+    exportJson() {
+      presets.download(ui.preset, params);
+    },
+    remove() {
+      if (!presets.isLocal(ui.preset)) return alert('Built-in presets live in presets/ — delete the JSON file there.');
+      if (!confirm(`Delete ${ui.preset}?`)) return;
+      presets.deleteLocal(ui.preset);
+      ui.preset = presets.names()[0];
+      buildPresetCtl();
+      applyPreset(ui.preset);
+    },
+  };
+  fPreset.add(presetActions, 'save').name('save as…');
+  fPreset.add(presetActions, 'revert').name('revert to saved');
+  fPreset.add(presetActions, 'exportJson').name('export json');
+  fPreset.add(presetActions, 'remove').name('delete');
+  buildPresetCtl();
+
+  const fSource = gui.addFolder('Source');
+  const sourceActions = {
+    open: () => fileInput.click(),
+    webcam: () => source.useWebcam().then(restoreFraming, (e) => flash(e.message)),
+    demo: () => { source.useDemo(); restoreFraming(); },
+  };
+  fSource.add(sourceActions, 'open').name('open file…');
+  fSource.add(sourceActions, 'webcam');
+  fSource.add(sourceActions, 'demo').name('demo scene');
+
+  // Framing belongs to the clip, not the look: presets leave it alone, and each
+  // clip remembers its own. Drag the canvas to pan, scroll to zoom, double-click to reset.
+  const fFrame = gui.addFolder('Frame');
+  fFrame.add(ui, 'aspect', [...Object.keys(ASPECTS), 'source']).name('aspect').onChange((a) => {
+    params.aspect = a;
+    stage.setAspect(a, source.aspect);
+  });
+  fFrame.add(params, 'fit', ['cover', 'contain']);
+  fFrame.add(params, 'zoom', 0.25, 4, 0.01);
+  fFrame.add(params, 'panX', -1, 1, 0.001).name('pan x');
+  fFrame.add(params, 'panY', -1, 1, 0.001).name('pan y');
+  fFrame.add({ reset: () => resetFraming() }, 'reset').name('reset framing');
+  fFrame.add(params, 'pixel', 1, 24, 1).name('pixel size');
+
+  const fGrade = gui.addFolder('Grade');
+  fGrade.add(params, 'exposure', 0, 3, 0.01);
+  fGrade.add(params, 'contrast', 0.3, 2.5, 0.01);
+  fGrade.add(params, 'saturation', 0, 2, 0.01);
+  fGrade.add(params, 'blacks', 0, 0.5, 0.005).name('crush blacks');
+  fGrade.add(params, 'gamma', 0.4, 2.5, 0.01);
+
+  const fBloom = gui.addFolder('Bloom');
+  fBloom.add(params, 'bloomThreshold', 0, 1.5, 0.01).name('threshold');
+  fBloom.add(params, 'bloomKnee', 0, 0.5, 0.01).name('softness');
+  fBloom.add(params, 'bloomAdaptive', 0, 1, 0.01).name('adaptive');
+  fBloom.add(params, 'bloomStrength', 0, 5, 0.01).name('strength');
+  fBloom.add(params, 'bloomRadius', 0, 8, 1).name('radius');
+  fBloom.add(params, 'bloomSpread', 0.25, 3, 0.01).name('spread');
+  fBloom.addColor(params, 'bloomTint').name('tint');
+
+  const fDither = gui.addFolder('Dither');
+  fDither.add(params, 'dither', DITHER_PATTERNS).name('pattern');
+  fDither.add(params, 'ditherAmount', 0, 1, 0.01).name('amount');
+  fDither.add(params, 'ditherAnimate').name('shimmer');
+
+  const fPalette = gui.addFolder('Palette');
+  const swatches = [];
+  const syncPalette = () => {
+    const usesPal = params.paletteMode === 'ramp' || params.paletteMode === 'nearest';
+    countCtl.show(usesPal);
+    levelsCtl.show(params.paletteMode === 'levels');
+    swatches.forEach((s, i) => s.show(usesPal && i < params.paletteCount));
+  };
+  fPalette.add(params, 'paletteMode', PALETTE_MODES).name('mode').onChange(syncPalette);
+  const levelsCtl = fPalette.add(params, 'levels', 2, 16, 1).name('levels / channel');
+  const countCtl = fPalette.add(params, 'paletteCount', 2, MAX_PALETTE, 1).name('colours').onChange(syncPalette);
+  for (let i = 0; i < MAX_PALETTE; i++) {
+    swatches.push(fPalette.addColor(params.palette, i).name(i === 0 ? 'darkest' : i === MAX_PALETTE - 1 ? 'lightest' : `${i + 1}`));
+  }
+  fPalette.add({ flip: () => { params.palette.splice(0, params.paletteCount, ...params.palette.slice(0, params.paletteCount).reverse()); refresh(); } }, 'flip').name('reverse order');
+
+  cfg.addControls?.(gui, params);
+
+  const fRecord = gui.addFolder('Record');
+  fRecord.add(ui, 'recordSeconds', 0, 60, 1).name('seconds (0 = until R)');
+  fRecord.add(ui, 'recordFps', [24, 30, 60]).name('fps');
+  fRecord.add(ui, 'restartOnRecord').name('restart clip first');
+  fRecord.add({ rec: () => toggleRecord() }, 'rec').name('● record  (R)');
+  fRecord.add({ still: () => (wantStill = true) }, 'still').name('save still  (S)');
+  if (!recorder.mime) flash('This browser cannot record the canvas');
+
+  for (const f of [fSource, fGrade, fRecord]) f.close();
+  syncPalette();
+
+  // ---- framing -------------------------------------------------------------
+  const framingKey = `drawings:${cfg.id}:framing`;
+  const framingStore = () => { try { return JSON.parse(localStorage.getItem(framingKey)) ?? {}; } catch { return {}; } };
+  function saveFraming() {
+    const all = framingStore();
+    all[source.label] = Object.fromEntries(['fit', 'zoom', 'panX', 'panY'].map((k) => [k, params[k]]));
+    localStorage.setItem(framingKey, JSON.stringify(all));
+  }
+  function restoreFraming() {
+    Object.assign(params, { fit: 'cover', zoom: 1, panX: 0, panY: 0 }, framingStore()[source.label]);
+    if (ui.aspect === 'source') stage.setAspect('source', source.aspect);
+    refresh();
+  }
+  function resetFraming() {
+    Object.assign(params, { zoom: 1, panX: 0, panY: 0 });
+    refresh();
+  }
+  const redraw = () => gui.controllersRecursive().forEach((c) => c.updateDisplay());
+
+  let drag = null;
+  stage.canvas.addEventListener('pointerdown', (e) => {
+    drag = { x: e.clientX, y: e.clientY };
+    stage.canvas.setPointerCapture(e.pointerId);
+  });
+  stage.canvas.addEventListener('pointermove', (e) => {
+    if (!drag) return;
+    const r = stage.canvas.getBoundingClientRect();
+    const [fx, fy] = frameScale(source.aspect, stage.width / stage.height, params.fit);
+    params.panX -= ((e.clientX - drag.x) / r.width) * fx / params.zoom;
+    params.panY += ((e.clientY - drag.y) / r.height) * fy / params.zoom;
+    [params.panX, params.panY] = clampPan(params, [fx, fy]); // no sticky over-drag past the edge
+    drag = { x: e.clientX, y: e.clientY };
+    redraw();
+  });
+  const endDrag = () => { if (drag) { drag = null; persist(); } };
+  stage.canvas.addEventListener('pointerup', endDrag);
+  stage.canvas.addEventListener('pointercancel', endDrag);
+  let wheelTimer;
+  stage.canvas.addEventListener('wheel', (e) => {
+    e.preventDefault();
+    params.zoom = Math.min(4, Math.max(0.25, params.zoom * Math.exp(-e.deltaY * 0.0015)));
+    redraw();
+    clearTimeout(wheelTimer);
+    wheelTimer = setTimeout(persist, 300);
+  }, { passive: false });
+  stage.canvas.addEventListener('dblclick', resetFraming);
+
+  function refresh() {
+    gui.controllersRecursive().forEach((c) => c.updateDisplay());
+    syncPalette();
+    persist();
+  }
+
+  function applyPreset(name) {
+    const p = presets.get(name);
+    if (!p) return;
+    ui.preset = name;
+    const palette = params.palette;
+    for (const k of FRAMING) delete p[k];
+    Object.assign(params, p);
+    palette.splice(0, palette.length, ...p.palette); // keep the array the swatches point at
+    params.palette = palette;
+    refresh();
+  }
+
+  // ---- input -------------------------------------------------------------
+  async function loadFile(file) {
+    try {
+      await source.useFile(file);
+      restoreFraming();
+      flash(file.name);
+    } catch (e) {
+      flash(e.message);
+    }
+  }
+
+  let dragDepth = 0;
+  window.addEventListener('dragenter', (e) => { e.preventDefault(); dragDepth++; drop.classList.add('on'); });
+  window.addEventListener('dragleave', () => { if (--dragDepth <= 0) { dragDepth = 0; drop.classList.remove('on'); } });
+  window.addEventListener('dragover', (e) => e.preventDefault());
+  window.addEventListener('drop', (e) => {
+    e.preventDefault();
+    dragDepth = 0;
+    drop.classList.remove('on');
+    const file = e.dataTransfer.files[0];
+    if (file) loadFile(file);
+  });
+
+  function toggleRecord() {
+    if (recorder.recording) return recorder.stop();
+    if (ui.restartOnRecord) source.restart();
+    const name = `${cfg.id}_${ui.preset.replace(/^★ /, '').replace(/[^\w-]+/g, '-')}_${stamp()}`;
+    recorder.start({ fps: Number(ui.recordFps), seconds: ui.recordSeconds, filename: name });
+  }
+  recorder.onchange = (on) => document.body.classList.toggle('recording', on);
+
+  window.addEventListener('keydown', (e) => {
+    if (['INPUT', 'SELECT', 'TEXTAREA'].includes(e.target.tagName) || e.metaKey || e.ctrlKey) return;
+    const k = e.key.toLowerCase();
+    if (k === ' ') { e.preventDefault(); ui.raw = !ui.raw; }
+    else if (k === 'p') source.togglePlay();
+    else if (k === '0') source.restart();
+    else if (k === '[') { params.pixel = Math.max(1, params.pixel - 1); refresh(); }
+    else if (k === ']') { params.pixel = Math.min(24, params.pixel + 1); refresh(); }
+    else if (k === 'r') toggleRecord();
+    else if (k === 's') wantStill = true;
+    else if (k === 'h') { document.body.classList.toggle('clean'); stage.fit(); }
+  });
+
+  // ---- loop --------------------------------------------------------------
+  let wantStill = false;
+  let lastT = performance.now() / 1000;
+  let fps = 60;
+  const ctx = { stage, source, look, params, time: 0, dt: 0 };
+
+  function frame() {
+    requestAnimationFrame(frame);
+    const t = performance.now() / 1000;
+    const dt = Math.min(0.1, t - lastT);
+    lastT = t;
+    fps += (1 / Math.max(dt, 1e-3) - fps) * 0.05;
+
+    source.update(t);
+    if (ui.aspect === 'source' && stage.sourceAspect !== source.aspect) stage.setAspect('source', source.aspect);
+    ctx.time = t;
+    ctx.dt = dt;
+    const input = cfg.draw?.(ctx) ?? { texture: source.texture, aspect: source.aspect };
+    stage.renderer.setRenderTarget(null);
+    look.render(input.texture, input.aspect, params, stage, ui.raw);
+
+    if (wantStill) {
+      wantStill = false;
+      stage.canvas.toBlob((b) => downloadBlob(b, `${cfg.id}_${stamp()}.png`), 'image/png');
+    }
+
+    const s = look.size;
+    status.textContent = `${source.label} · grid ${s.lowW}×${s.lowH} · ${stage.width}×${stage.height} · ${Math.round(fps)} fps`;
+    badge.textContent = recorder.recording
+      ? `● REC ${recorder.elapsed.toFixed(1)}s`
+      : ui.raw ? 'RAW' : '';
+    badge.className = `badge ${recorder.recording ? 'rec' : ui.raw ? 'raw' : ''}`;
+  }
+  requestAnimationFrame(frame);
+
+  let flashTimer;
+  function flash(msg) {
+    hud.dataset.flash = msg;
+    hud.classList.add('flashing');
+    clearTimeout(flashTimer);
+    flashTimer = setTimeout(() => hud.classList.remove('flashing'), 2500);
+  }
+
+  const api = { stage, source, look, gui, params, ui, applyPreset, refresh, loadFile };
+  if (import.meta.env.DEV) window.studio = api; // poke at it from the console while iterating
+  return api;
+}
+
+function el(tag, cls) {
+  const e = document.createElement(tag);
+  if (cls) e.className = cls;
+  return e;
+}

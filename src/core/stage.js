@@ -34,26 +34,38 @@ export function createStage(container) {
     width: 1080,
     height: 1920,
     aspectName: '9:16',
-    setAspect(name) {
-      const size = ASPECTS[name] ?? ASPECTS['9:16'];
+    // name: a key of ASPECTS, or 'source' to match the footage (sourceAspect = width / height)
+    setAspect(name, sourceAspect = 9 / 16) {
+      const size = name === 'source' ? sizeFor(sourceAspect) : ASPECTS[name] ?? ASPECTS['9:16'];
       stage.aspectName = name;
+      stage.sourceAspect = sourceAspect;
       [stage.width, stage.height] = size;
       renderer.setSize(stage.width, stage.height, false);
       fit();
     },
   };
 
+  // Fits the canvas into the window, leaving room for the settings panel on the right.
   function fit() {
-    const margin = 32;
-    const availW = window.innerWidth - margin * 2;
+    const margin = 24;
+    const panel = document.body.classList.contains('clean') ? 0 : 300;
+    const availW = window.innerWidth - panel - margin * 2;
     const availH = window.innerHeight - margin * 2;
     const s = Math.min(availW / stage.width, availH / stage.height);
     canvas.style.width = `${Math.floor(stage.width * s)}px`;
     canvas.style.height = `${Math.floor(stage.height * s)}px`;
+    canvas.style.marginRight = `${panel}px`;
   }
+  stage.fit = fit;
   window.addEventListener('resize', fit);
   stage.setAspect('9:16');
   return stage;
+}
+
+// Long side 1920, short side rounded to an even number (encoders want even sizes).
+function sizeFor(aspect) {
+  const even = (v) => Math.max(2, Math.round(v / 2) * 2);
+  return aspect >= 1 ? [1920, even(1920 / aspect)] : [even(1920 * aspect), 1920];
 }
 
 // Fullscreen-triangle helper shared by every pass.

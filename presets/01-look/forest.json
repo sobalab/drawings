@@ -1,0 +1,28 @@
+{
+  "pixel": 6,
+  "exposure": 1,
+  "contrast": 1.1,
+  "saturation": 1,
+  "blacks": 0.02,
+  "gamma": 0.8,
+  "bloomThreshold": 0.68,
+  "bloomKnee": 0.25,
+  "bloomStrength": 1.0,
+  "bloomRadius": 3,
+  "bloomSpread": 1,
+  "bloomTint": "#d8ffe0",
+  "dither": "bayer4",
+  "ditherAmount": 1,
+  "paletteMode": "ramp",
+  "paletteCount": 8,
+  "palette": [
+    "#05070f",
+    "#0b1622",
+    "#0f2a2a",
+    "#17473a",
+    "#2f7448",
+    "#76b85a",
+    "#c9f0a8",
+    "#ffffff"
+  ]
+}

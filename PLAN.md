@@ -22,18 +22,17 @@ The pixel and dither treatment is about 80% of the look. Get that right first, a
 
 ```
 drawings/
-  index.html            launcher: a grid of studies
-  src/
-    core/
-      canvas.js         sets up the renderer, low-res target, resize, seeded RNG
-      source.js         input: video file (drag and drop), webcam, or a still image
-      look.js           the shared post pass: bloom → pixelate → dither → palette
-      gui.js            lil-gui panel, preset save/load (JSON), randomize
-      record.js         MediaRecorder for quick takes, frame-by-frame PNG export for finals
-    studies/
-      01-look/          dither + palette + bloom on your footage only
-      02-spores/        ...
-  presets/              saved knob settings you like, one JSON file per preset
+  index.html            launcher: a list of studies
+  src/core/
+    stage.js            renderer, output size per aspect, fullscreen-pass helpers, seeded RNG
+    source.js           input: demo scene, video or image (drag and drop), webcam
+    look.js             the shared post pass: grade → pixel grid → bloom → dither → palette
+    studio.js           harness: GUI, presets, keys, HUD, A/B, record
+    presets.js          built-in JSON presets plus ones saved in the browser
+    record.js           MediaRecorder takes (MP4/WebM)
+  studies/
+    01-look/            index.html, main.js, notes.md
+  presets/01-look/      saved settings you like, one JSON file per preset
   media/                your clips (gitignored)
 ```
 

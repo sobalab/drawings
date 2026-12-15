@@ -1,0 +1,24 @@
+{
+  "pixel": 6,
+  "contrast": 1.15,
+  "blacks": 0.03,
+  "bloomThreshold": 0.65,
+  "bloomStrength": 1.1,
+  "bloomRadius": 3,
+  "bloomTint": "#e4fff0",
+  "dither": "bayer4",
+  "ditherAmount": 0.9,
+  "paletteMode": "nearest",
+  "paletteCount": 8,
+  "palette": [
+    "#05070f",
+    "#0e1d24",
+    "#173a31",
+    "#2f6a43",
+    "#7fbf5a",
+    "#d6f5b0",
+    "#5fe0f0",
+    "#ffffff"
+  ],
+  "gamma": 0.8
+}
