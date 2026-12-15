@@ -23,17 +23,34 @@ Open the address it prints (normally http://localhost:5173), then pick a study. 
   - *scale* sizes what's drawn.
   - *mask* limits where it shows: over *light* or *dark* parts of the footage, where it *moves*, or where you *paint*.
   - Press `M` to paint: drag hides, alt-drag (or *brush → show*) brings it back. *Show mask* tints hidden areas red. The painted mask lasts until you reload.
-- **Person tracking** (MediaPipe, runs locally): *Tracking → track person*, or it turns on by itself when a mask or spore mode needs it.
-  - Gives a mask of where the person is, plus 33 body points. Press `T` to see both drawn over the frame; the overlay never gets recorded.
-  - Layer → mask *person* / *not person* keeps drawings on, or around, the person.
-  - Runs in a background worker, so drawing stays at full frame rate. The models are in `src/models/` and load the first time tracking is used.
-  - The person mask is a "selfie" model: it can mistake a close-up pet for a person. Pose points stay people-only.
+- **The settings panel** (right): sections are colour-coded by what they change.
+  - Blue *Clip*: your video and its framing.
+  - Green *Spores* and *Strength & where it shows*: the drawing.
+  - Cyan *Tracking*.
+  - Amber *Pixel look*: grid, glow, dither, colours.
+  - Off-white *Preset* / *Record*.
+  - Point at any control and the strip at the bottom says what it does.
+  - *Simple* shows the controls you'll use most; *All* shows everything.
+  - ↺ on a section title puts that section back to the preset.
+  - Controls that don't apply right now are hidden (for example *cut-off* when drawings show everywhere).
+- **Footage is never cropped by default:** *Frame → aspect* starts on *source*, so the frame takes the clip's own shape. Pick 9:16 / 4:5 / 1:1 only when you want a crop for a reel.
+- **Drawings are accents:**
+  - Every preset starts at about 75% strength (*Strength & where it shows → strength*), with low spawn rates and a *most at once* ceiling.
+  - Spawning eases off in close-ups.
+  - "Bright spots" and "movement" mean brighter, or moving more, than the rest of the shot, so a bright room or a shaky camera doesn't light up everywhere.
+- **Keep face clear** (on by default): drawings fade out over a person's face, found by tracking. Press `T` to see the clear zone (dashed outline).
+- **Tracking** (MediaPipe, runs locally): *Tracking → tracking on*, or it turns on by itself when a mask or spore mode needs it.
+  - *subject*: **person** (a sharp person mask plus 33 body points), or **cat**, **dog**, **pet** or **anything** (DeepLab v3; a mask only, no body points; loads the first time you pick one).
+  - Press `T` to see the mask and skeleton drawn over the frame; the overlay never gets recorded.
+  - Layer → mask *subject* / *not subject* keeps drawings on, or around, whatever is tracked.
+  - Runs in a background worker, so drawing stays at full frame rate. Results (~25–30 a second) are eased toward every drawn frame, so the mask and body points glide rather than step. The models are in `src/models/` and load the first time tracking is used.
+  - The person mask is a "selfie" model: it can mistake a close-up pet for a person. Pick *cat* for cat footage.
 - **Glow on everyday footage:** raise *Bloom → adaptive* so only what is brighter than its surroundings glows (eyes, glints, lamps), instead of every bright wall. The `everyday`, `night-glow` and `warm` presets are tuned this way.
 - **Switching studies:** click a tab at the top left, or press `1`–`9`. The clip you loaded comes with you and keeps playing from the same moment. It's remembered across reloads too, until you pick *demo scene* or *webcam*.
 - **Keys:** `space` raw / treated · `P` play / pause · `0` restart · `[` `]` pixel size · `R` record · `S` still PNG · `H` hide UI
 - **Presets:** *save as…* keeps a preset in this browser (marked ★). *export json* downloads it. Drop the file into `presets/<study>/` and commit it, and it becomes a built-in preset.
 - Your current tweaks survive a reload.
-- **Recording:** MP4 (H.264) where the browser supports it, otherwise WebM. Output is 1080×1920 for 9:16. Set the length under *Record*; 0 means record until you press `R` again.
+- **Recording:** MP4 (H.264) where the browser supports it, otherwise WebM. Output matches the frame: by default the clip's own shape (1920×1080 for your 4K clips, long side 1920), or 1080×1920 if you pick 9:16. Set the length under *Record*; 0 means record until you press `R` again.
 
 ## Layout
 
@@ -67,7 +84,8 @@ Copy `studies/02-spores/`, change the sketch, and add it to `src/core/studies.js
 | `person.mask(x, y)` | how much a person is there, 0..1 (when tracking is on) |
 | `person.randomPoint(onEdge)` | a random point inside the person, or on their outline; `null` if nobody's there |
 | `person.pose`, `person.point('leftWrist')`, `person.hands()` | body points `{x, y, v, vx, vy}` in frame px |
-| `person.present`, `person.coverage` | whether someone's in frame, and how much of it |
+| `person.present`, `person.coverage` | whether the subject is in frame, and how much of it |
+| `person.subject` | what's tracked: person, cat, dog, pet or anything (masks work for all; pose only for person) |
 
 To make a study turn tracking on by itself, pass `wantsTracking: (params) => …` to `createStudio`.
 

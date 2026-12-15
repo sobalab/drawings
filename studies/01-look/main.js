@@ -7,7 +7,7 @@ import { DEFAULT_LOOK } from '../../src/core/look.js';
 createStudio({
   id: '01-look',
   title: '01 · look',
-  defaults: { ...DEFAULT_LOOK, aspect: '9:16' },
+  defaults: { ...DEFAULT_LOOK, aspect: 'source' },
   presets: import.meta.glob('/presets/01-look/*.json', { eager: true }),
   defaultPreset: 'night-glow',
 });

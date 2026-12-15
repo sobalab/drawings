@@ -265,10 +265,12 @@ const OVER_FRAG = COMMON + COVER + /* glsl */ `
   uniform int uBlend;
   uniform bool uShowLayer;
   uniform float uOpacity;               // tone the drawing down
-  uniform int uMaskMode;                // 0 none, 1 light, 2 dark, 3 motion, 4 paint, 5 person, 6 not person
+  uniform int uMaskMode;                // 0 none, 1 light, 2 dark, 3 motion, 4 paint, 5 subject, 6 not subject
   uniform float uMaskLo, uMaskHi;
   uniform bool uMaskInvert, uMaskShow;
   uniform sampler2D uMotion, uPaint, uPerson;
+  uniform vec4 uFace;                   // face ellipse in frame uv: centre xy, radii zw
+  uniform bool uFaceClear;              // keep drawings off the face
 
   // Where the drawing may show (0..1), sampled once per grid cell so edges stay pixelated.
   float maskAt(vec2 uv) {
@@ -293,7 +295,9 @@ const OVER_FRAG = COMMON + COVER + /* glsl */ `
     bool inside = all(greaterThanEqual(suv, vec2(0.0))) && all(lessThanEqual(suv, vec2(1.0)));
     vec3 f = inside ? texture2D(uSrc, suv).rgb : vec3(0.0);
     vec2 cell = floor((gl_FragCoord.xy - uOffset) / uPx);
-    float m = uMaskMode > 0 ? maskAt(((cell + 0.5) * uPx + uOffset) / uOutSize) : 1.0;
+    vec2 cuv = ((cell + 0.5) * uPx + uOffset) / uOutSize;
+    float m = uMaskMode > 0 ? maskAt(cuv) : 1.0;
+    if (uFaceClear) m *= smoothstep(0.8, 1.25, length((cuv - uFace.xy) / uFace.zw)); // soft-edged, per grid cell
     if (uShowLayer) {
       vec4 l = texture2D(uLow, (cell + 0.5) / uLowSize) * (m * uOpacity);
       if (uBlend == 0) f += l.rgb;
@@ -306,8 +310,10 @@ const OVER_FRAG = COMMON + COVER + /* glsl */ `
 `;
 
 const BLENDS = { add: 0, screen: 1, normal: 2 };
-const MASKS = { none: 0, light: 1, dark: 2, motion: 3, paint: 4, person: 5, 'not person': 6 };
+const MASKS = { none: 0, light: 1, dark: 2, motion: 3, paint: 4, subject: 5, 'not subject': 6 };
 export const MASK_MODES = Object.keys(MASKS);
+MASKS.person = 5; // older saved settings
+MASKS['not person'] = 6;
 const PATTERNS = { none: 0, bayer2: 1, bayer4: 2, bayer8: 3, noise: 4 };
 const MODES = { off: 0, ramp: 1, nearest: 2, levels: 3 };
 
@@ -381,6 +387,8 @@ export class Look {
       uMotion: { value: null },
       uPaint: { value: null },
       uPerson: { value: null },
+      uFace: { value: new THREE.Vector4() },
+      uFaceClear: { value: false },
     });
     this.frameMat = shader(FRAME_FRAG, {
       uSrc: { value: null },
@@ -512,7 +520,8 @@ export class Look {
    * @param {THREE.Texture} layer   frame-sized, transparent (e.g. a p5 canvas)
    * @param {'add'|'screen'|'normal'} blend
    * @param {boolean} raw           hide the layer (A/B compare)
-   * @param {{motion?: THREE.Texture, paint?: THREE.Texture, person?: THREE.Texture}} maps  textures for the masks
+   * @param {{motion?: THREE.Texture, paint?: THREE.Texture, person?: THREE.Texture, face?: {x, y, rx, ry}}} maps
+   *   textures for the masks, and the face ellipse in frame px (kept clear when p.faceClear)
    */
   renderOver(footage, srcAspect, layer, p, out, blend = 'add', raw = false, maps = {}) {
     if (layer && !raw) this.#treat(layer, [1, 1], 1, [0, 0], p, out, true);
@@ -544,6 +553,9 @@ export class Look {
     o.uMotion.value = maps.motion ?? null;
     o.uPaint.value = maps.paint ?? null;
     o.uPerson.value = maps.person ?? null;
+    const face = p.faceClear ? maps.face : null;
+    o.uFaceClear.value = !!face;
+    if (face) o.uFace.value.set(face.x / out.width, 1 - face.y / out.height, face.rx / out.width, face.ry / out.height);
     runPass(this.renderer, this.over, null);
   }
 
@@ -629,14 +641,16 @@ export class Look {
 export const DEFAULT_LOOK = {
   filterFootage: false, // the footage stays as shot; only drawn layers get the look
   // drawn layer: tone down, size, and where it may show
-  layerOpacity: 1,
+  layerOpacity: 0.75, // drawings are accents: start a little under full
   layerScale: 1,
   maskMode: 'none',
   maskThreshold: 0.5,
   maskSoftness: 0.2,
   maskInvert: false,
   maskShow: false,
-  trackPerson: false, // MediaPipe person mask + pose; also turns on by itself when something needs it
+  faceClear: true, // keep drawings off a person's face (uses tracking)
+  trackPerson: false, // MediaPipe tracking; also turns on by itself when something needs it
+  trackSubject: 'person', // person (mask + pose) | cat | dog | pet | anything (DeepLab)
   fit: 'cover',
   zoom: 1,
   panX: 0,

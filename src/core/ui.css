@@ -70,7 +70,7 @@ kbd {
 .badge {
   position: fixed;
   top: 14px;
-  right: 316px; /* just left of the settings panel; the tabs own the top-left */
+  right: 356px; /* just left of the settings panel; the tabs own the top-left */
   letter-spacing: 0.08em;
 }
 .badge.raw { color: #fff; }
@@ -95,19 +95,155 @@ kbd {
 body.clean .hud,
 body.clean .lil-gui.lil-root { display: none; }
 
-/* ---- lil-gui, quieter ---- */
+/* ---- settings panel (lil-gui + panel.js) ----
+   Each section has a colour for what it changes:
+   footage = your clip · drawing = what's drawn · track = tracking · look = pixel look · output */
+:root {
+  --tone-footage: #9fb6cc;
+  --tone-drawing: var(--accent);
+  --tone-track: #6fd8ff;
+  --tone-look: #ffd27a;
+  --tone-output: #e6dccb;
+}
 .lil-gui {
   --background-color: #0d0f12;
-  --widget-color: #1a1e22;
-  --hover-color: #23292e;
-  --focus-color: #2b3238;
-  --number-color: var(--accent);
-  --string-color: var(--accent);
-  --title-background-color: #0a0c0e;
+  --widget-color: #1b1f24;
+  --hover-color: #252b31;
+  --focus-color: #2e363d;
+  --number-color: var(--ink);
+  --string-color: var(--ink);
+  --text-color: #d6ddd2;
+  --title-background-color: #121519;
+  --title-text-color: #eef2ea;
   --font-family: var(--font);
-  --font-size: 11px;
+  --font-size: 12px;
+  --input-font-size: 12px;
+  --widget-height: 22px;
+  --spacing: 5px;
+  --padding: 6px;
+  --name-width: 46%;
 }
-.lil-gui.lil-root { max-height: calc(100vh - 16px); overflow-y: auto; }
+.lil-gui.lil-root {
+  max-height: calc(100vh - 16px);
+  overflow-y: auto;
+  border-left: 1px solid #ffffff10;
+  box-shadow: -12px 0 30px #0006;
+}
+.lil-gui.lil-root > .lil-title {
+  letter-spacing: 0.06em;
+  font-weight: 600;
+  padding: 10px var(--padding);
+  background: #0a0c0e;
+}
+
+/* top bar: simple / all controls */
+.panel-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 8px 10px;
+}
+.panel-bar .seg {
+  max-width: 170px;
+  display: flex;
+  flex: 1;
+  background: #1b1f24;
+  border-radius: 5px;
+  padding: 2px;
+}
+.panel-bar button {
+  font: inherit;
+  color: var(--dim);
+  background: none;
+  border: 0;
+  border-radius: 4px;
+  padding: 4px 8px;
+  cursor: pointer;
+}
+.panel-bar .seg button { flex: 1; }
+.panel-bar .seg button[aria-checked='true'] { background: #2e363d; color: var(--ink); }
+.panel-bar button:hover { color: var(--ink); }
+.panel-bar .collapse { white-space: nowrap; }
+
+/* sections */
+.panel .lil-gui[data-tone] { --tone: var(--tone-drawing); }
+.panel .lil-gui[data-tone='footage'] { --tone: var(--tone-footage); }
+.panel .lil-gui[data-tone='track'] { --tone: var(--tone-track); }
+.panel .lil-gui[data-tone='look'] { --tone: var(--tone-look); }
+.panel .lil-gui[data-tone='output'] { --tone: var(--tone-output); }
+
+/* top-level sections: a coloured bar, a bit of air between them */
+.panel.lil-root > .lil-children > .lil-gui[data-tone] { margin-top: 6px; border-top: 1px solid #ffffff0c; }
+.panel.lil-root > .lil-children > .lil-gui[data-tone] > .lil-title {
+  position: relative;
+  font-size: 13px;
+  font-weight: 600;
+  padding: 9px 30px 9px 12px;
+  box-shadow: inset 3px 0 0 var(--tone);
+  background: linear-gradient(90deg, color-mix(in srgb, var(--tone) 10%, transparent), transparent 70%);
+}
+.panel.lil-root > .lil-children > .lil-gui[data-tone] > .lil-children {
+  box-shadow: inset 3px 0 0 color-mix(in srgb, var(--tone) 35%, transparent);
+  padding-bottom: 6px;
+}
+/* nested sections: smaller, tone-coloured title */
+.panel .lil-gui .lil-gui[data-tone] > .lil-title {
+  position: relative;
+  color: var(--tone);
+  font-weight: 600;
+  padding-right: 30px;
+  background: transparent;
+  border-top: 1px solid #ffffff0a;
+}
+.panel .lil-gui .lil-gui .lil-gui[data-tone] { margin-left: 0; }
+
+/* one-line description under a section title */
+.panel-desc {
+  color: #8d978f;
+  font-size: 11.5px;
+  line-height: 1.45;
+  padding: 6px 12px 8px;
+}
+
+/* ↺ put this section back to the preset */
+.panel-reset {
+  position: absolute;
+  right: 10px;
+  top: 50%;
+  transform: translateY(-50%);
+  color: var(--dim);
+  font-weight: 400;
+  padding: 0 4px;
+  opacity: 0;
+  transition: opacity 0.15s;
+}
+.lil-title:hover .panel-reset,
+.lil-title:focus-visible .panel-reset { opacity: 1; }
+.panel-reset:hover { color: var(--tone, var(--ink)); }
+
+/* controls: clearer names, accent on sliders */
+.panel .lil-controller .lil-name { color: #c3ccc1; }
+.panel .lil-controller:hover .lil-name { color: #fff; }
+.panel .lil-controller.lil-function .lil-name { color: var(--ink); }
+.panel .lil-controller .lil-fill { background: color-mix(in srgb, var(--tone, var(--accent)) 70%, transparent); }
+.panel .lil-controller.lil-boolean input:checked { background: var(--tone, var(--accent)); }
+
+/* simple view hides advanced controls and sections */
+body[data-panel-view='simple'] .panel .adv { display: none !important; }
+
+/* help strip: what the hovered control does */
+.panel-help {
+  position: sticky;
+  bottom: 0;
+  min-height: 3.2em;
+  padding: 8px 12px 10px;
+  font-size: 11.5px;
+  line-height: 1.45;
+  color: var(--dim);
+  background: #0a0c0e;
+  border-top: 1px solid #ffffff14;
+}
+.panel-help.on { color: var(--ink); }
 
 /* ---- study tabs ---- */
 .tabs {

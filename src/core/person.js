@@ -1,4 +1,4 @@
-// The studio's side of person tracking: loads the MediaPipe tracker the first time it's
+// The studio's side of tracking (a person, or a cat / dog / anything via DeepLab): loads the MediaPipe tracker the first time it's
 // needed (so studies that never use it don't download the models), hands sketches a
 // simple `ctx.person`, and draws a debug overlay (mask + skeleton) that is never recorded.
 
@@ -32,7 +32,9 @@ export function createPerson(stage) {
   const api = {
     /** tracking is running */
     get ready() { return !!tracker; },
-    /** a person is in the frame */
+    /** what's tracked: person | cat | dog | pet | anything */
+    get subject() { return tracker?.subject ?? 'person'; },
+    /** the subject is in the frame */
     get present() { return !!tracker?.present; },
     /** share of the frame the person covers, 0..1 */
     get coverage() { return tracker?.coverage ?? 0; },
@@ -46,6 +48,28 @@ export function createPerson(stage) {
     point(name) {
       const p = tracker?.pose?.[NAMES[name]];
       return p && p.v > 0.4 ? p : null;
+    },
+    /**
+     * The face as an ellipse {x, y, rx, ry} in frame px, from the pose's eyes, ears and nose;
+     * null when no face is seen. Generous on purpose: it's used to keep drawings off it.
+     */
+    face() {
+      const pose = tracker?.pose;
+      if (!pose) return null;
+      const seen = (i) => pose[i].v > 0.5;
+      const pts = [0, 2, 5, 7, 8, 9, 10].filter(seen).map((i) => pose[i]);
+      if (pts.length < 3 || !seen(0)) return null;
+      const xs = pts.map((p) => p.x);
+      const ys = pts.map((p) => p.y);
+      const eyes = seen(2) && seen(5) ? Math.hypot(pose[2].x - pose[5].x, pose[2].y - pose[5].y) : 0;
+      const ears = seen(7) && seen(8) ? Math.hypot(pose[7].x - pose[8].x, pose[7].y - pose[8].y) : 0;
+      const width = Math.max(ears * 1.1, eyes * 2.6, Math.max(...xs) - Math.min(...xs));
+      if (width < 4) return null;
+      const rx = width * 0.75;
+      const ry = rx * 1.35;
+      const cx = xs.reduce((a, b) => a + b, 0) / xs.length;
+      const cy = ys.reduce((a, b) => a + b, 0) / ys.length - ry * 0.12; // a little up: forehead + hair
+      return { x: cx, y: cy, rx, ry };
     },
     /** wrists and index fingers that are visible */
     hands() {
@@ -91,6 +115,19 @@ export function createPerson(stage) {
       g.drawImage(maskCanvas, 0, 0, W, H);
     }
 
+    // the face area kept clear of drawings
+    const face = api.face();
+    if (face) {
+      const k = W / stage.width;
+      g.setLineDash([6 * dpr, 5 * dpr]);
+      g.lineWidth = 1.5 * dpr;
+      g.strokeStyle = 'rgba(255, 210, 122, 0.9)';
+      g.beginPath();
+      g.ellipse(face.x * k, face.y * k, face.rx * k, face.ry * k, 0, 0, Math.PI * 2);
+      g.stroke();
+      g.setLineDash([]);
+    }
+
     // the skeleton
     const pose = tracker.pose;
     if (pose) {
@@ -121,16 +158,18 @@ export function createPerson(stage) {
       start();
       if (!tracker) return;
       const el = source.kind === 'image' ? source.texture?.image : source.video;
-      if (!el) { tracker.present = false; tracker.pose = null; return; }
-      tracker.run(el, source.aspect, params, stage.width, stage.height);
+      if (!el) { tracker.present = false; tracker.pose = tracker.poseTarget = tracker.target = null; return; }
+      tracker.run(el, source.aspect, params, stage.width, stage.height, params.trackSubject ?? 'person');
+      tracker.tick(dt);
     },
     texture: () => tracker?.texture ?? null,
     overlay,
     status() {
       if (failed) return 'tracking failed (see console)';
       if (!tracker) return 'tracking: loading…';
-      if (!tracker.present) return 'no person';
-      return `person ${Math.round(tracker.coverage * 100)}%${tracker.pose ? ' · pose' : ''} · ${Math.round(tracker.rate)} fps tracked`;
+      if (tracker.subjectLoading) return `loading ${tracker.subject} model…`;
+      if (!tracker.present) return `no ${tracker.subject}`;
+      return `${tracker.subject} ${Math.round(tracker.coverage * 100)}%${tracker.pose ? ' · pose' : ''} · ${Math.round(tracker.rate)} fps tracked`;
     },
   };
 }

@@ -40,7 +40,7 @@ drawings/
 
 **Stack:** Vite (Node) + three.js for footage and the shared look + p5.js for drawn layers + lil-gui. Each study is a p5 sketch layered over the footage before the look. `look.js` is shared, so changing the palette or the dither changes every study at once.
 
-**Output:** Default to 9:16 (1080×1920) for reels. The canvas also supports 1:1 and 16:9.
+**Output:** Default to the clip's own shape (no crop). 9:16 (1080×1920), 4:5, 1:1 and 16:9 are there when a crop is wanted.
 
 ## The studies (sketch menu)
 

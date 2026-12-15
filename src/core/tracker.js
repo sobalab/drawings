@@ -45,8 +45,10 @@ export class Tracker {
     this.bytes = null;
     this.texture = null; // DataTexture of the mask, rows bottom-up (GL)
     this.pose = null; // [{x, y, v, vx, vy}] in frame px, or null
-    this.present = false; // a person is in the frame
-    this.coverage = 0; // share of the frame the person covers
+    this.present = false; // the subject is in the frame
+    this.coverage = 0; // share of the frame the subject covers
+    this.subject = 'person'; // person | cat | dog | pet | anything
+    this.subjectLoading = false; // DeepLab (for non-person subjects) is still loading
     this.inside = []; // cell indices inside the person, for quick random picks
     this.edge = []; // cell indices on the outline
     this.outW = 1;
@@ -62,6 +64,7 @@ export class Tracker {
         if (m.type === 'ready') { this.ready = true; this.delegate = m.delegate; resolve(); }
         else if (m.type === 'error') { this.error = m.message; console.error('tracking failed to load:', m.message); resolve(); }
         else if (m.type === 'result') this.#takeResult(m);
+        else if (m.type === 'subject-ready') this.subjectLoading = false;
       };
       this.worker.onerror = (e) => { this.error = e.message; console.error('tracking worker error', e); resolve(); };
       this.worker.postMessage({ type: 'init' });
@@ -77,7 +80,16 @@ export class Tracker {
    * @param {number} outH
    * @param {number} dt
    */
-  run(el, srcAspect, p, outW, outH) {
+  run(el, srcAspect, p, outW, outH, subject = 'person') {
+    if (subject !== this.subject) {
+      this.subject = subject;
+      this.lastKey = '';
+      this.mask?.fill(0);
+      this.target = null;
+      this.pose = null;
+      this.poseTarget = null;
+      if (subject !== 'person' && !this.deeplabAsked) { this.deeplabAsked = true; this.subjectLoading = true; }
+    }
     if (!this.ready || !el || this.busy) return;
     const srcW = el.videoWidth || el.naturalWidth;
     const srcH = el.videoHeight || el.naturalHeight;
@@ -108,27 +120,49 @@ export class Tracker {
 
     this.busy = true;
     const bitmap = this.canvas.transferToImageBitmap();
-    this.worker.postMessage({ type: 'frame', bitmap, w, h }, [bitmap]);
+    this.worker.postMessage({ type: 'frame', bitmap, w, h, subject: this.subject }, [bitmap]);
   }
 
-  #takeResult({ w, h, mask, pose }) {
+  #takeResult({ w, h, mask, pose, subject }) {
     this.busy = false;
     const now = performance.now();
     const dt = this.lastResult ? Math.min(0.2, (now - this.lastResult) / 1000) : 1 / 30;
     this.lastResult = now;
     this.rate += (1 / dt - this.rate) * 0.1;
-    if (w !== this.w || h !== this.h) return; // the frame size changed meanwhile
-    if (mask) this.#takeMask(mask);
-    this.#takePose(pose, dt);
+    if (w !== this.w || h !== this.h || subject !== this.subject) return; // changed meanwhile
+    if (!mask) this.lastKey = ''; // e.g. DeepLab still loading: ask again next frame
+    if (mask && mask.length === this.w * this.h) this.target = mask;
+    this.poseTarget = pose ? pose.map(([x, y, v]) => [x * this.outW, y * this.outH, v]) : null;
+    if (pose) this.poseSeen = now;
+  }
+
+  /**
+   * Called every drawn frame. Results arrive at ~30 fps (and a frame or two late); easing
+   * toward them at the drawing's own rate keeps the mask and body points gliding instead
+   * of stepping, and settles the small jitter models have when nothing is moving.
+   */
+  tick(dt) {
+    if (this.target) this.#easeMask(dt);
+    this.#easePose(dt);
   }
 
   /** person 0..1 at frame pixel (x, y) */
   maskAt(x, y) {
     if (!this.mask) return 0;
-    const px = Math.floor((x / this.outW) * this.w);
-    const py = Math.floor((y / this.outH) * this.h);
-    if (px < 0 || py < 0 || px >= this.w || py >= this.h) return 0;
-    return this.mask[py * this.w + px];
+    // bilinear, so anything reading the mask (or its slope) moves smoothly too
+    const fx = (x / this.outW) * this.w - 0.5;
+    const fy = (y / this.outH) * this.h - 0.5;
+    if (fx < -0.5 || fy < -0.5 || fx > this.w - 0.5 || fy > this.h - 0.5) return 0;
+    const x0 = Math.max(0, Math.floor(fx));
+    const y0 = Math.max(0, Math.floor(fy));
+    const x1 = Math.min(this.w - 1, x0 + 1);
+    const y1 = Math.min(this.h - 1, y0 + 1);
+    const tx = Math.min(1, Math.max(0, fx - x0));
+    const ty = Math.min(1, Math.max(0, fy - y0));
+    const m = this.mask;
+    const a = m[y0 * this.w + x0] + (m[y0 * this.w + x1] - m[y0 * this.w + x0]) * tx;
+    const b = m[y1 * this.w + x0] + (m[y1 * this.w + x1] - m[y1 * this.w + x0]) * tx;
+    return a + (b - a) * ty;
   }
 
   /** a random frame point inside the person (or on its outline), or null */
@@ -147,18 +181,20 @@ export class Tracker {
     this.w = w;
     this.h = h;
     this.mask = new Float32Array(w * h);
+    this.target = null;
     this.bytes = new Uint8Array(w * h * 4);
     this.texture?.dispose();
     this.texture = new THREE.DataTexture(this.bytes, w, h, THREE.RGBAFormat, THREE.UnsignedByteType);
     this.texture.minFilter = this.texture.magFilter = THREE.LinearFilter;
   }
 
-  #takeMask(m) {
+  #easeMask(dt) {
     const { w, h, mask, bytes } = this;
-    if (m.length !== w * h) return;
+    const m = this.target;
+    const k = 1 - Math.exp(-dt * 14); // ~70 ms to catch up: smooth, but doesn't trail
     let sum = 0;
     for (let i = 0; i < m.length; i++) {
-      mask[i] += (m[i] - mask[i]) * 0.6; // a little smoothing against edge shimmer
+      mask[i] += (m[i] - mask[i]) * k;
       sum += mask[i];
     }
     this.coverage = sum / m.length;
@@ -183,23 +219,34 @@ export class Tracker {
     this.texture.needsUpdate = true;
   }
 
-  #takePose(lm, dt) {
-    if (!lm) {
-      this.pose = null;
+  // Speed-aware easing (the idea behind the "one euro" filter): small wobbles are smoothed
+  // a lot, real movement is followed quickly, so hands don't lag behind a fast gesture.
+  #easePose(dt) {
+    const tgt = this.poseTarget;
+    if (!tgt) {
+      // keep the last pose briefly through a missed detection, then let go
+      if (this.pose && performance.now() - (this.poseSeen ?? 0) > 300) this.pose = null;
       return;
     }
-    const prev = this.pose;
-    this.pose = lm.map(([lx, ly, vis], i) => {
-      const x = lx * this.outW;
-      const y = ly * this.outH;
-      const o = prev?.[i];
-      const k = Math.max(dt, 1 / 120);
-      return {
-        x, y,
-        v: vis,
-        vx: o ? (o.vx + ((x - o.x) / k - o.vx) * 0.5) : 0,
-        vy: o ? (o.vy + ((y - o.y) / k - o.vy) * 0.5) : 0,
-      };
-    });
+    const k = Math.max(dt, 1 / 240);
+    if (!this.pose || this.pose.length !== tgt.length) {
+      this.pose = tgt.map(([x, y, v]) => ({ x, y, v, vx: 0, vy: 0 }));
+      return;
+    }
+    const s = this.outW / 1080; // speeds in 1080-wide units
+    for (let i = 0; i < tgt.length; i++) {
+      const o = this.pose[i];
+      const [tx, ty, tv] = tgt[i];
+      const dist = Math.hypot(tx - o.x, ty - o.y) / s;
+      const a = 1 - Math.exp(-dt * (5 + dist * 0.25));
+      const nx = o.x + (tx - o.x) * a;
+      const ny = o.y + (ty - o.y) * a;
+      const b = 1 - Math.exp(-dt * 10);
+      o.vx += ((nx - o.x) / k - o.vx) * b;
+      o.vy += ((ny - o.y) / k - o.vy) * b;
+      o.x = nx;
+      o.y = ny;
+      o.v += (tv - o.v) * b;
+    }
   }
 }

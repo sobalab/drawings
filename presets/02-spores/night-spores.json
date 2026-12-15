@@ -8,7 +8,7 @@
   "bloomAdaptive": 0.7,
   "bloomThreshold": 0.62,
   "bloomKnee": 0.15,
-  "bloomStrength": 1.6,
+  "bloomStrength": 1.1,
   "bloomRadius": 4,
   "bloomSpread": 1.2,
   "bloomTint": "#d8ffe0",
@@ -26,11 +26,19 @@
     "#c9f0a8",
     "#ffffff"
   ],
-  "rate": 20,
+  "rate": 12,
   "emitAbove": 0.55,
   "sporeColor": "#e9ffd9",
   "fromFootage": 0.2,
   "hover": "repel",
   "emitFrom": "both",
-  "motionRate": 160
+  "motionRate": 90,
+  "size": 7,
+  "halo": 0.25,
+  "layerOpacity": 0.8,
+  "motionKick": 450,
+  "maxCount": 160,
+  "faceClear": true,
+  "ambient": 0.02,
+  "life": 3.5
 }

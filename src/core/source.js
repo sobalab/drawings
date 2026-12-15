@@ -54,10 +54,11 @@ const DEMO_FRAG = /* glsl */ `
 
     // sprouts that grow and breathe
     float cx = 0.5 * uRes.x / uRes.y;
+    float spread = max(1.0, uRes.x / uRes.y * 1.2); // wider frames: spread the sprouts out
     vec3 glow = vec3(0.0);
     for (int i = 0; i < 6; i++) {
       float fi = float(i);
-      float x = cx + (fi - 2.5) * 0.07 + 0.02 * sin(fi * 3.1);
+      float x = cx + ((fi - 2.5) * 0.07 + 0.02 * sin(fi * 3.1)) * spread;
       float gy = 0.36 + 0.07 * sin(x * 2.2 + 0.5);
       float grow = smoothstep(0.0, 1.0, fract(t * 0.07 + fi * 0.17) * 1.6);
       float h = (0.06 + 0.05 * hash(vec2(fi, 2.0))) * grow;
@@ -76,7 +77,7 @@ const DEMO_FRAG = /* glsl */ `
     // cyan pools on the moss
     for (int i = 0; i < 3; i++) {
       float fi = float(i);
-      vec2 c = vec2(cx + (fi - 1.0) * 0.16, 0.32 - 0.02 * fi);
+      vec2 c = vec2(cx + (fi - 1.0) * 0.16 * spread, 0.32 - 0.02 * fi);
       float d = length((p - c) * vec2(1.0, 3.0));
       glow += vec3(0.4, 0.95, 1.0) * smoothstep(0.03, 0.0, d) * (0.7 + 0.3 * sin(t * 2.0 + fi));
     }
@@ -99,14 +100,14 @@ export class Source {
     this.renderer = renderer;
     this.kind = 'demo';
     this.label = 'demo scene';
-    this.aspect = 9 / 16;
+    this.aspect = 16 / 9;
     this.video = null;
     this.stream = null;
 
-    this.demoTarget = makeTarget(720, 1280, { type: THREE.UnsignedByteType });
+    this.demoTarget = makeTarget(1280, 720, { type: THREE.UnsignedByteType });
     this.demoMat = shader(DEMO_FRAG, {
       uTime: { value: 0 },
-      uRes: { value: new THREE.Vector2(720, 1280) },
+      uRes: { value: new THREE.Vector2(1280, 720) },
     });
     this.texture = this.demoTarget.texture;
   }
@@ -138,7 +139,7 @@ export class Source {
     this.#teardown();
     this.kind = 'demo';
     this.label = 'demo scene';
-    this.aspect = 9 / 16;
+    this.aspect = 16 / 9;
     this.texture = this.demoTarget.texture;
   }
 

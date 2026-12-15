@@ -1,13 +1,14 @@
 import GUI from 'lil-gui';
 import * as THREE from 'three';
-import { ASPECTS, createStage } from './stage.js';
+import { createStage } from './stage.js';
 import { Source } from './source.js';
-import { DITHER_PATTERNS, Look, MASK_MODES, MAX_PALETTE, PALETTE_MODES, clampPan, frameScale } from './look.js';
+import { Look, MAX_PALETTE, clampPan, frameScale } from './look.js';
 import { Presets, downloadBlob } from './presets.js';
 import { Recorder, stamp } from './record.js';
 import { STUDIES } from './studies.js';
 import { forgetClip, loadClip, loadClipTime, saveClip, saveClipTime } from './clipstore.js';
 import { createPerson } from './person.js';
+import { createPanel } from './panel.js';
 import './ui.css';
 
 /**
@@ -21,7 +22,8 @@ import './ui.css';
  * @param {Record<string, any>} cfg.presets   import.meta.glob of this study's preset JSON
  * @param {string} [cfg.defaultPreset]
  * @param {[string, string][]} [cfg.hints]  extra [key, what it does] pairs for the HUD
- * @param {(gui: GUI, params: object) => void} [cfg.addControls]  study-specific knobs
+ * @param {(gui: GUI, params: object, panel: {section, tip}) => (void | (() => void))} [cfg.addControls]
+ *   study-specific knobs; may return a function that shows/hides controls by mode
  * @param {object} [cfg.layer]     a drawn layer, e.g. p5Layer(sketch) from layer-p5.js, blended
  *        over the framed footage before the look
  * @param {(params: object) => boolean} [cfg.wantsTracking]  turn person tracking on when this says so
@@ -39,13 +41,24 @@ export function createStudio(cfg) {
   const presets = new Presets(cfg.id, cfg.presets, cfg.defaults);
 
   // ---- state -------------------------------------------------------------
-  const last = presets.loadLast();
+  // Settings saved before the toned-down "accents" presets are dropped once, so old,
+  // louder values don't keep overriding the new defaults.
+  const SETTINGS_VERSION = `drawings:${cfg.id}:settings-v2`;
+  let last = presets.loadLast();
+  if (!localStorage.getItem(SETTINGS_VERSION)) {
+    last = null;
+    localStorage.removeItem(`drawings:${cfg.id}:framing`);
+    localStorage.setItem(SETTINGS_VERSION, '1');
+  }
   const startName = last?.presetName ?? cfg.defaultPreset ?? presets.names()[0];
   const params = presets.get(startName) ?? structuredClone(cfg.defaults);
   if (last?.params) Object.assign(params, last.params);
+  // The frame always starts in the clip's own shape (no crop). Picking 9:16 etc. lasts
+  // for the session only; position and zoom are remembered per clip (see framing below).
+  Object.assign(params, { aspect: 'source', fit: 'cover', zoom: 1, panX: 0, panY: 0 });
   const ui = {
     preset: startName,
-    aspect: params.aspect ?? '9:16',
+    aspect: params.aspect ?? 'source',
     raw: false,
     recordSeconds: 6,
     recordFps: 60,
@@ -109,19 +122,32 @@ export function createStudio(cfg) {
   root.append(fileInput);
 
   // ---- GUI ---------------------------------------------------------------
-  const gui = new GUI({ title: cfg.title, width: 280 });
+  // Sections are colour-coded by what they change (see panel.js): footage, drawing,
+  // tracking, pixel look, output. "Simple" hides the controls you rarely need.
+  const gui = new GUI({ title: cfg.title, width: 320 });
   const persist = () => {
     presets.saveLast(ui.preset, params);
     saveFraming();
   };
   gui.onFinishChange(persist);
+  const panel = createPanel(gui, {
+    id: cfg.id,
+    getDefaults: () => presets.get(ui.preset) ?? cfg.defaults,
+    onReset: () => refresh(),
+  });
+  const { section, tip } = panel;
+  const syncs = []; // keep controls that only matter in some modes hidden otherwise
 
-  const fPreset = gui.addFolder('Preset');
+  // Preset
+  const fPreset = section(gui, 'Preset', { tone: 'output', open: true, reset: false,
+    desc: 'Saved starting points. Change anything below, then save it as your own.' });
   let presetCtl;
   const buildPresetCtl = () => {
     presetCtl?.destroy();
-    presetCtl = fPreset.add(ui, 'preset', presets.names()).name('load').onChange(applyPreset);
-    presetCtl.domElement.parentElement.prepend(presetCtl.domElement); // keep the dropdown on top
+    presetCtl = tip(fPreset.add(ui, 'preset', presets.names()).name('preset').onChange(applyPreset),
+      'Pick a starting point. ★ marks presets you saved in this browser.');
+    const desc = fPreset.$children.querySelector('.panel-desc');
+    desc.after(presetCtl.domElement); // keep the dropdown first, under the description
   };
   const presetActions = {
     save() {
@@ -146,108 +172,161 @@ export function createStudio(cfg) {
       applyPreset(ui.preset);
     },
   };
-  fPreset.add(presetActions, 'save').name('save as…');
-  fPreset.add(presetActions, 'revert').name('revert to saved');
-  fPreset.add(presetActions, 'exportJson').name('export json');
-  fPreset.add(presetActions, 'remove').name('delete');
+  tip(fPreset.add(presetActions, 'save').name('save as new…'), 'Save everything as a new ★ preset in this browser.');
+  tip(fPreset.add(presetActions, 'revert').name('undo my changes'), 'Go back to the preset as it was saved.');
+  tip(fPreset.add(presetActions, 'exportJson').name('download as file'),
+    'Download this preset as JSON. Drop it in presets/ to make it built in.', { advanced: true });
+  tip(fPreset.add(presetActions, 'remove').name('delete preset'), 'Delete a ★ preset you saved.', { advanced: true });
   buildPresetCtl();
 
-  const fSource = gui.addFolder('Source');
+  // Clip: what you're drawing over, and how it sits in the frame. Framing belongs to the
+  // clip, not the look: presets leave it alone, and each clip remembers its own.
+  const fClip = section(gui, 'Clip', { tone: 'footage', reset: false,
+    desc: 'Your video, shown as shot (never filtered). Drag to move it, scroll to zoom.' });
   const sourceActions = {
     open: () => fileInput.click(),
     webcam: () => source.useWebcam().then(() => { forgetClip(); restoreFraming(); }, (e) => flash(e.message)),
     demo: () => { source.useDemo(); forgetClip(); restoreFraming(); },
   };
-  fSource.add(sourceActions, 'open').name('open file…');
-  fSource.add(sourceActions, 'webcam');
-  fSource.add(sourceActions, 'demo').name('demo scene');
-
-  // Framing belongs to the clip, not the look: presets leave it alone, and each
-  // clip remembers its own. Drag the canvas to pan, scroll to zoom, double-click to reset.
-  const fFrame = gui.addFolder('Frame');
-  fFrame.add(ui, 'aspect', [...Object.keys(ASPECTS), 'source']).name('aspect').onChange((a) => {
+  tip(fClip.add(sourceActions, 'open').name('open a video or image…'), 'Choose a file. You can also drop one anywhere on the page.');
+  tip(fClip.add(sourceActions, 'webcam').name('use webcam'), 'Draw over your live camera.', { advanced: true });
+  tip(fClip.add(sourceActions, 'demo').name('demo scene'), 'A built-in test scene, for when no clip is loaded.', { advanced: true });
+  tip(fClip.add(ui, 'aspect', {
+    'clip shape (no crop)': 'source', '9:16 reel': '9:16', '4:5 portrait': '4:5', '1:1 square': '1:1', '16:9 wide': '16:9',
+  }).name('frame shape').onChange((a) => {
     params.aspect = a;
     stage.setAspect(a, source.aspect);
-  });
-  fFrame.add(params, 'fit', ['cover', 'contain']);
-  fFrame.add(params, 'zoom', 0.25, 4, 0.01);
-  fFrame.add(params, 'panX', -1, 1, 0.001).name('pan x');
-  fFrame.add(params, 'panY', -1, 1, 0.001).name('pan y');
-  fFrame.add({ reset: () => resetFraming() }, 'reset').name('reset framing');
-  fFrame.add(params, 'pixel', 1, 24, 1).name('pixel size');
-  fFrame.add(params, 'filterFootage').name('filter footage too');
+  }), 'The shape of the output. "Clip shape" shows the whole video; the others crop it to that shape.');
+  tip(fClip.add(params, 'fit', { 'fill the frame': 'cover', 'whole clip (bars)': 'contain' }).name('fit'),
+    'Fill: the clip covers the frame (crops if shapes differ). Whole clip: everything visible, with bars.', { advanced: true });
+  tip(fClip.add(params, 'zoom', 0.25, 4, 0.01).name('zoom'), 'Zoom into the clip. Scrolling on the canvas does the same.', { advanced: true });
+  tip(fClip.add(params, 'panX', -1, 1, 0.001).name('move ← →'), 'Slide the clip sideways. Dragging on the canvas does the same.', { advanced: true });
+  tip(fClip.add(params, 'panY', -1, 1, 0.001).name('move ↑ ↓'), 'Slide the clip up or down.', { advanced: true });
+  tip(fClip.add({ reset: () => resetFraming() }, 'reset').name('reset position'), 'Back to zoom 1, centred. Double-click the canvas does the same.');
 
-  const fGrade = gui.addFolder('Grade');
-  fGrade.add(params, 'exposure', 0, 3, 0.01);
-  fGrade.add(params, 'contrast', 0.3, 2.5, 0.01);
-  fGrade.add(params, 'saturation', 0, 2, 0.01);
-  fGrade.add(params, 'blacks', 0, 0.5, 0.005).name('crush blacks');
-  fGrade.add(params, 'gamma', 0.4, 2.5, 0.01);
+  // The study's own drawing controls (e.g. Spores) come next: what's drawn.
+  const studySync = cfg.addControls?.(gui, params, panel);
+  if (studySync) syncs.push(studySync);
 
-  const fBloom = gui.addFolder('Bloom');
-  fBloom.add(params, 'bloomThreshold', 0, 1.5, 0.01).name('threshold');
-  fBloom.add(params, 'bloomKnee', 0, 0.5, 0.01).name('softness');
-  fBloom.add(params, 'bloomAdaptive', 0, 1, 0.01).name('adaptive');
-  fBloom.add(params, 'bloomStrength', 0, 5, 0.01).name('strength');
-  fBloom.add(params, 'bloomRadius', 0, 8, 1).name('radius');
-  fBloom.add(params, 'bloomSpread', 0.25, 3, 0.01).name('spread');
-  fBloom.addColor(params, 'bloomTint').name('tint');
+  if (cfg.layer) {
+    // How strong the drawing is, and where it's allowed to show.
+    const fLayer = section(gui, 'Strength & where it shows', { tone: 'drawing', open: true,
+      desc: 'Keep drawings subtle, and choose which parts of the frame they appear in.' });
+    tip(fLayer.add(params, 'layerOpacity', 0, 1, 0.01).name('strength'), 'How visible the drawing is. 0 = gone, 1 = full.');
+    tip(fLayer.add(params, 'layerScale', 0.25, 4, 0.01).name('size'), 'Makes everything drawn bigger or smaller.');
+    tip(fLayer.add(params, 'faceClear').name('keep face clear'),
+      'Drawings fade out over a person\'s face (found by tracking). Works with any "show drawings" choice.');
+    const maskCtl = tip(fLayer.add(params, 'maskMode', {
+      everywhere: 'none',
+      'on the subject': 'subject',
+      'around the subject': 'not subject',
+      'where it moves': 'motion',
+      'on bright areas': 'light',
+      'on dark areas': 'dark',
+      'where I paint': 'paint',
+    }).name('show drawings').onChange(() => syncAll()),
+    'Limit where the drawing appears. "Subject" uses tracking (set what to track below).');
+    const thrCtl = tip(fLayer.add(params, 'maskThreshold', 0, 1, 0.01).name('cut-off'),
+      'Where the limit falls: higher = only the strongest areas (brightest, most movement, most certain subject).');
+    const softCtl = tip(fLayer.add(params, 'maskSoftness', 0, 1, 0.01).name('edge softness'), 'How gradually drawings fade out at the edge of the area.');
+    const invCtl = tip(fLayer.add(params, 'maskInvert').name('flip the area'), 'Swap shown and hidden areas.', { advanced: true });
+    const prevCtl = tip(fLayer.add(params, 'maskShow').name('preview the area'), 'Tints hidden areas red so you can see the limit.');
 
-  const fDither = gui.addFolder('Dither');
-  fDither.add(params, 'dither', DITHER_PATTERNS).name('pattern');
-  fDither.add(params, 'ditherAmount', 0, 1, 0.01).name('amount');
-  fDither.add(params, 'ditherAnimate').name('shimmer');
+    const fPaint = section(fLayer, 'Paint the area', { tone: 'drawing', open: true, reset: false,
+      desc: 'Press M, then drag on the canvas. Alt-drag does the opposite brush.' });
+    tip(fPaint.add(ui, 'paintMask').name('painting on  (M)').onChange(setPaint), 'Turn the brush on. While it is on, dragging paints instead of releasing spores.');
+    tip(fPaint.add(ui, 'brushMode', { 'hide drawings': 'hide', 'show drawings': 'show' }).name('brush'), 'What the brush does where you paint.');
+    tip(fPaint.add(ui, 'brush', 10, 600, 1).name('brush size'), 'Brush size in frame pixels.');
+    tip(fPaint.add({ show: () => fillPaint('#fff') }, 'show').name('show everywhere'), 'Clear the painting: drawings show everywhere.');
+    tip(fPaint.add({ hide: () => fillPaint('#000') }, 'hide').name('hide everywhere'), 'Start empty, then paint where drawings should show.');
 
-  const fPalette = gui.addFolder('Palette');
+    syncs.push(() => {
+      const m = params.maskMode;
+      const graded = ['light', 'dark', 'motion', 'subject', 'not subject', 'person', 'not person'].includes(m);
+      thrCtl.show(graded);
+      softCtl.show(graded);
+      invCtl.show(m !== 'none');
+      prevCtl.show(m !== 'none');
+      fPaint.show(m === 'paint');
+      maskCtl.updateDisplay();
+    });
+
+    // MediaPipe: where the subject is, and a person's body points. Loads on first use.
+    const fTrack = section(gui, 'Tracking', { tone: 'track',
+      desc: 'Finds a person or animal in the clip so drawings can follow it. Turns on by itself when needed.' });
+    tip(fTrack.add(params, 'trackSubject', {
+      'person (body + hands)': 'person', cat: 'cat', dog: 'dog', 'cat or dog': 'pet', 'anything in front': 'anything',
+    }).name('what to track'), 'Person also gives body points (hands, shoulders…). The others give an outline only.');
+    tip(fTrack.add(ui, 'showTracking').name('show what it sees  (T)'), 'Draws the tracked outline (cyan) and body points over the canvas. Never recorded.');
+    tip(fTrack.add(params, 'trackPerson').name('keep tracking on'),
+      'Track even when nothing needs it (for sketches that read ctx.person).', { advanced: true });
+  }
+
+  // The pixel treatment applied to drawings (and to the footage only if you ask).
+  const fLook = section(gui, 'Pixel look', { tone: 'look',
+    desc: 'How drawings are rendered: pixel grid, glow, dither, colours.' });
+  tip(fLook.add(params, 'pixel', 1, 24, 1).name('pixel size'), 'Size of each pixel in the grid. Keys [ and ] do the same.');
+  tip(fLook.add(params, 'filterFootage').name('also pixelate the clip'), 'Apply the look to your video as well. Off keeps the clip as shot.', { advanced: !!cfg.layer });
+
+  const fBloom = section(fLook, 'Glow', { tone: 'look', open: true });
+  tip(fBloom.add(params, 'bloomStrength', 0, 5, 0.01).name('glow strength'), 'How much light spills around bright pixels.');
+  tip(fBloom.add(params, 'bloomRadius', 0, 8, 1).name('glow size'), 'How far the glow reaches.');
+  tip(fBloom.addColor(params, 'bloomTint').name('glow colour'), 'Tints the glow.');
+  tip(fBloom.add(params, 'bloomThreshold', 0, 1.5, 0.01).name('glows above'), 'Only pixels brighter than this glow. Lower = more glow.', { advanced: true });
+  tip(fBloom.add(params, 'bloomKnee', 0, 0.5, 0.01).name('glow falloff'), 'Softens the step between glowing and not glowing.', { advanced: true });
+  tip(fBloom.add(params, 'bloomAdaptive', 0, 1, 0.01).name('adapt to scene'), 'Glow from what is bright locally, not overall. Helps on bright everyday footage.', { advanced: true });
+  tip(fBloom.add(params, 'bloomSpread', 0.25, 3, 0.01).name('glow spread'), 'Stretches the glow without making it stronger.', { advanced: true });
+
+  const fDither = section(fLook, 'Dither', { tone: 'look' });
+  tip(fDither.add(params, 'dither', {
+    off: 'none', 'checker 2×2': 'bayer2', 'grid 4×4': 'bayer4', 'grid 8×8': 'bayer8', noise: 'noise',
+  }).name('pattern'), 'The dot pattern used to fake in-between shades with few colours.');
+  tip(fDither.add(params, 'ditherAmount', 0, 1, 0.01).name('dither strength'), 'How visible the pattern is.');
+  tip(fDither.add(params, 'ditherAnimate').name('shimmer'), 'Let the pattern crawl over time.', { advanced: true });
+
+  const fPalette = section(fLook, 'Colours', { tone: 'look' });
   const swatches = [];
   const syncPalette = () => {
     const usesPal = params.paletteMode === 'ramp' || params.paletteMode === 'nearest';
     countCtl.show(usesPal);
     levelsCtl.show(params.paletteMode === 'levels');
     swatches.forEach((s, i) => s.show(usesPal && i < params.paletteCount));
+    flipCtl.show(usesPal);
   };
-  fPalette.add(params, 'paletteMode', PALETTE_MODES).name('mode').onChange(syncPalette);
-  const levelsCtl = fPalette.add(params, 'levels', 2, 16, 1).name('levels / channel');
-  const countCtl = fPalette.add(params, 'paletteCount', 2, MAX_PALETTE, 1).name('colours').onChange(syncPalette);
+  tip(fPalette.add(params, 'paletteMode', {
+    'original colours': 'off', 'palette by brightness': 'ramp', 'closest palette colour': 'nearest', 'fewer shades': 'levels',
+  }).name('colours').onChange(syncPalette),
+  'By brightness: dark→light maps along the palette. Closest: each pixel snaps to the nearest swatch. Fewer shades: posterize.');
+  const levelsCtl = tip(fPalette.add(params, 'levels', 2, 16, 1).name('shades per channel'), 'Fewer = flatter, more graphic.');
+  const countCtl = tip(fPalette.add(params, 'paletteCount', 2, MAX_PALETTE, 1).name('how many colours').onChange(syncPalette), 'How many swatches below are used.');
   for (let i = 0; i < MAX_PALETTE; i++) {
-    swatches.push(fPalette.addColor(params.palette, i).name(i === 0 ? 'darkest' : i === MAX_PALETTE - 1 ? 'lightest' : `${i + 1}`));
+    swatches.push(tip(fPalette.addColor(params.palette, i).name(i === 0 ? 'darkest' : i === MAX_PALETTE - 1 ? 'lightest' : `colour ${i + 1}`),
+      'A palette colour. The list runs from darkest to lightest.'));
   }
-  fPalette.add({ flip: () => { params.palette.splice(0, params.paletteCount, ...params.palette.slice(0, params.paletteCount).reverse()); refresh(); } }, 'flip').name('reverse order');
+  const flipCtl = tip(fPalette.add({ flip: () => { params.palette.splice(0, params.paletteCount, ...params.palette.slice(0, params.paletteCount).reverse()); refresh(); } }, 'flip').name('reverse palette'),
+    'Flip the palette, darkest ↔ lightest.');
 
-  cfg.addControls?.(gui, params);
+  const fGrade = section(fLook, 'Tone', { tone: 'look', advanced: true,
+    desc: 'Brightness and contrast of the drawing before it is pixelated.' });
+  tip(fGrade.add(params, 'exposure', 0, 3, 0.01).name('brightness'), 'Overall brightness.');
+  tip(fGrade.add(params, 'contrast', 0.3, 2.5, 0.01).name('contrast'), 'Separation between darks and lights.');
+  tip(fGrade.add(params, 'saturation', 0, 2, 0.01).name('saturation'), 'Colour intensity. 0 = grey.');
+  tip(fGrade.add(params, 'blacks', 0, 0.5, 0.005).name('deepen blacks'), 'Pushes the darkest values to pure black.');
+  tip(fGrade.add(params, 'gamma', 0.4, 2.5, 0.01).name('midtones'), 'Brightens (lower) or darkens (higher) the middle values.');
 
-  if (cfg.layer) {
-    // Tone the drawing down, size it, and choose where it may show.
-    const fLayer = gui.addFolder('Layer');
-    fLayer.add(params, 'layerOpacity', 0, 1, 0.01).name('amount');
-    fLayer.add(params, 'layerScale', 0.25, 4, 0.01).name('scale');
-    fLayer.add(params, 'maskMode', MASK_MODES).name('mask');
-    fLayer.add(params, 'maskThreshold', 0, 1, 0.01).name('mask threshold');
-    fLayer.add(params, 'maskSoftness', 0, 1, 0.01).name('mask softness');
-    fLayer.add(params, 'maskInvert').name('invert mask');
-    fLayer.add(params, 'maskShow').name('show mask (red = hidden)');
-    fLayer.add(ui, 'paintMask').name('paint mask  (M)').onChange(setPaint);
-    fLayer.add(ui, 'brushMode', ['hide', 'show']).name('brush (alt flips)');
-    fLayer.add(ui, 'brush', 10, 600, 1).name('brush size');
-    fLayer.add({ show: () => fillPaint('#fff') }, 'show').name('paint: show everywhere');
-    fLayer.add({ hide: () => fillPaint('#000') }, 'hide').name('paint: hide everywhere');
-
-    // MediaPipe: where the person is, and their body points. Loads on first use.
-    const fTrack = gui.addFolder('Tracking');
-    fTrack.add(params, 'trackPerson').name('track person');
-    fTrack.add(ui, 'showTracking').name('show tracking  (T)');
-  }
-
-  const fRecord = gui.addFolder('Record');
-  fRecord.add(ui, 'recordSeconds', 0, 60, 1).name('seconds (0 = until R)');
-  fRecord.add(ui, 'recordFps', [24, 30, 60]).name('fps');
-  fRecord.add(ui, 'restartOnRecord').name('restart clip first');
-  fRecord.add({ rec: () => toggleRecord() }, 'rec').name('● record  (R)');
-  fRecord.add({ still: () => (wantStill = true) }, 'still').name('save still  (S)');
+  // Output
+  const fRecord = section(gui, 'Record', { tone: 'output', reset: false,
+    desc: 'Saves the canvas at full size, without the panels or tracking overlay.' });
+  tip(fRecord.add({ rec: () => toggleRecord() }, 'rec').name('● record  (R)'), 'Start or stop recording a video.');
+  tip(fRecord.add({ still: () => (wantStill = true) }, 'still').name('save still  (S)'), 'Save the current frame as a PNG.');
+  tip(fRecord.add(ui, 'recordSeconds', 0, 60, 1).name('length (s)'), 'Stops by itself after this many seconds. 0 = until you press R again.');
+  tip(fRecord.add(ui, 'recordFps', [24, 30, 60]).name('frame rate'), 'Frames per second of the recording.', { advanced: true });
+  tip(fRecord.add(ui, 'restartOnRecord').name('start clip from the top'), 'Rewind the clip when recording starts.', { advanced: true });
   if (!recorder.mime) flash('This browser cannot record the canvas');
 
-  for (const f of [fSource, fGrade, fRecord]) f.close();
-  syncPalette();
+  syncs.push(syncPalette);
+  const syncAll = () => syncs.forEach((s) => s());
+  syncAll();
 
   // ---- framing -------------------------------------------------------------
   const framingKey = `drawings:${cfg.id}:framing`;
@@ -391,7 +470,7 @@ export function createStudio(cfg) {
 
   function refresh() {
     gui.controllersRecursive().forEach((c) => c.updateDisplay());
-    syncPalette();
+    syncAll();
     persist();
   }
 
@@ -466,7 +545,8 @@ export function createStudio(cfg) {
   const layer = cfg.layer ?? null;
   const person = createPerson(stage);
   const wantsTracking = () => params.trackPerson || ui.showTracking
-    || String(params.maskMode).includes('person') || !!cfg.wantsTracking?.(params);
+    || /subject|person/.test(params.maskMode) || !!cfg.wantsTracking?.(params)
+    || (!!layer && params.faceClear && (params.trackSubject ?? 'person') === 'person');
   const ctx = {
     stage, source, look, params, pointer, time: 0, dt: 0,
     person: person.api,
@@ -493,6 +573,7 @@ export function createStudio(cfg) {
   let motionBytes = null;
   let motionTex = null;
   ctx.motionLevel = 0;
+  ctx.meanBrightness = 0; // average footage brightness 0..1, for "brighter than the rest" tests
   /** footage motion 0..1 at frame pixel (x, y) */
   ctx.motion = (x, y) => {
     const i = probeIndex(x, y);
@@ -513,6 +594,7 @@ export function createStudio(cfg) {
     const d = pr.data;
     const lum = new Float32Array(n);
     let sum = 0;
+    let lumSum = 0;
     for (let i = 0; i < n; i++) {
       const j = i * 4;
       lum[i] = (d[j] * 0.3 + d[j + 1] * 0.59 + d[j + 2] * 0.11) / 255;
@@ -520,10 +602,12 @@ export function createStudio(cfg) {
       motionMap[i] = Math.max(change, motionMap[i] * hold);
       motionBytes[i * 4] = motionMap[i] * 255;
       sum += motionMap[i];
+      lumSum += lum[i];
     }
     motionTex.needsUpdate = true;
     prevLum = lum;
     ctx.motionLevel = sum / n;
+    ctx.meanBrightness = lumSum / n;
   }
 
   function probeIndex(x, y) {
@@ -577,6 +661,7 @@ export function createStudio(cfg) {
           motion: motionTex,
           paint: paintTex,
           person: person.texture(),
+          face: person.api.face(),
         });
       }
     } else if (cfg.draw) {
@@ -594,7 +679,9 @@ export function createStudio(cfg) {
     }
 
     const s = look.size;
-    status.textContent = `${source.label} · grid ${s.lowW}×${s.lowH} · ${stage.width}×${stage.height} · ${Math.round(fps)} fps`
+    const v = source.video;
+    const clipSize = v?.videoWidth ? `${v.videoWidth}×${v.videoHeight} → ` : '';
+    status.textContent = `${source.label} · ${clipSize}frame ${stage.width}×${stage.height} (${ui.aspect === 'source' ? 'clip shape' : ui.aspect}) · ${Math.round(fps)} fps`
       + (layer ? ` · motion ${ctx.motionLevel.toFixed(2)}` : '')
       + (wantsTracking() ? ` · ${person.status()}` : '');
     badge.textContent = recorder.recording
@@ -612,7 +699,7 @@ export function createStudio(cfg) {
     flashTimer = setTimeout(() => hud.classList.remove('flashing'), 2500);
   }
 
-  const api = { stage, source, look, gui, params, ui, applyPreset, refresh, loadFile };
+  const api = { stage, source, look, gui, params, ui, person: person.api, applyPreset, refresh, loadFile };
   if (import.meta.env.DEV) window.studio = api; // poke at it from the console while iterating
   return api;
 }

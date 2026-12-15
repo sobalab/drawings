@@ -49,7 +49,7 @@ export function createStage(container) {
   function fit() {
     const margin = 24;
     const clean = document.body.classList.contains('clean');
-    const panel = clean ? 0 : 300; // settings on the right
+    const panel = clean ? 0 : 340; // settings on the right (320 wide + its 15px inset)
     const side = clean ? 0 : 170; // study tabs and HUD on the left
     const availW = window.innerWidth - panel - side - margin * 2;
     const availH = window.innerHeight - margin * 2;

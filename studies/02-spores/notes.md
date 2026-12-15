@@ -4,7 +4,8 @@
 - MediaPipe selfie segmenter + pose lite, in a worker: drawing stays at 60 fps, tracking runs ~25–30 fps on the 4K clips.
 - New birth modes: body, outline, hands. *Flow around body* pushes spores out to the outline; *hands sweep* drags them along with moving hands.
 - `aura` preset: spores off the outline, hidden over the body (mask: not person). Reads well on the mirror clip; additive glow is weak over the bright wall.
-- The selfie model calls the cat close-up "person 85%". A cat-aware model (deeplab) would be the fix.
+- The selfie model calls the cat close-up "person 85%". Fixed by Tracking → subject: cat (DeepLab v3, ~30 fps in the worker).
+- `cat-aura`: outline spores around the cat. In tight close-ups the cat fills the frame, so 'not subject' hides almost everything; works when the cat is partly in shot.
 
 ## 2026-12-14 · reacting to the video, clean footage
 - Footage is no longer filtered; only the spores get the look (crisp pixel sprites + dithered halo).
