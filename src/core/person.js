@@ -162,6 +162,8 @@ export function createPerson(stage) {
       tracker.run(el, source.aspect, params, stage.width, stage.height, params.trackSubject ?? 'person');
       tracker.tick(dt);
     },
+    /** a hard cut or seek: forget the last shot */
+    cut: () => tracker?.cut(),
     texture: () => tracker?.texture ?? null,
     overlay,
     status() {

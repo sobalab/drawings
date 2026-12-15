@@ -24,6 +24,7 @@ const SPORES = {
   rise: 70, // px / s upward
   drift: 45, // noise-field wander, px / s
   life: 4.5, // seconds
+  onCut: 'fade out', // when the video cuts to a new shot: fade out | clear | carry over
   flicker: 0.45,
   halo: 0.25, // soft disc around each core
   sporeColor: '#e9ffd9',
@@ -37,6 +38,7 @@ const SPORES = {
   stream: 90, // spores per second while dragging
 };
 
+const CUT_FADE = 0.35; // seconds spores take to fade at a cut
 const MAX = 2500; // absolute ceiling (maxCount is the one you set)
 
 const sketch = (p, ctx) => {
@@ -147,6 +149,10 @@ const sketch = (p, ctx) => {
       while (ctx._stream >= 1) { spawn(pt.x + p.random(-12, 12) * s, pt.y + p.random(-12, 12) * s, true); ctx._stream--; }
     }
 
+    // a new shot: the old spores belong to the old picture
+    if (ctx.cut && P.onCut === 'clear') spores.length = 0;
+    else if (ctx.cut && P.onCut === 'fade out') for (const o of spores) o.out ??= CUT_FADE;
+
     p.clear();
     p.noStroke();
     p.blendMode(p.ADD);
@@ -158,6 +164,7 @@ const sketch = (p, ctx) => {
       const o = spores[i];
       o.age += dt;
       if (o.age > o.life || o.y < -50) { spores.splice(i, 1); continue; }
+      if (o.out !== undefined && (o.out -= dt) <= 0) { spores.splice(i, 1); continue; }
 
       const a = p.noise(o.x * nz, o.y * nz, t * 0.15) * p.TWO_PI * 2;
       let ax = Math.cos(a) * P.drift * s;
@@ -213,7 +220,7 @@ const sketch = (p, ctx) => {
       const u = o.age / o.life;
       const fade = Math.min(1, u * 5) * Math.min(1, (1 - u) * 3);
       const flick = 1 - P.flicker * (0.5 + 0.5 * Math.sin(t * 9 + o.phase));
-      const alpha = 255 * fade * flick;
+      const alpha = 255 * fade * flick * (o.out === undefined ? 1 : o.out / CUT_FADE);
       const [r, g, b] = o.col;
       if (P.halo > 0) {
         p.fill(r, g, b, alpha * P.halo * 0.35);
@@ -252,6 +259,8 @@ createStudio({
     const moveCtl = tip(f.add(params, 'motionRate', 0, 1000, 1).name('extra when moving'), 'More spores per second when the clip has lots of movement.');
     tip(f.add(params, 'size', 2, 40, 0.5).name('spore size'), 'Size of each spore.');
     tip(f.add(params, 'life', 0.5, 12, 0.1).name('lifetime (s)'), 'How long each spore lasts before fading.');
+    tip(f.add(params, 'onCut', ['fade out', 'clear', 'carry over']).name('at a cut'),
+      'When your video cuts to a new shot: fade the old spores out, clear them at once, or let them drift on into the next shot.');
     tip(f.addColor(params, 'sporeColor').name('colour'), 'Spore colour.');
     tip(f.add(params, 'rise', -100, 300, 1).name('rise speed'), 'How fast spores float up. Negative = they fall.');
 

@@ -63,6 +63,9 @@ export function createStudio(cfg) {
     recordSeconds: 6,
     recordFps: 60,
     restartOnRecord: true,
+    recordWhole: true, // a video: record it once, start to end
+    recordSound: true, // with the clip's sound
+    loopShot: false,
     paintMask: false,
     brush: 140,
     brushMode: 'hide',
@@ -79,6 +82,8 @@ export function createStudio(cfg) {
     ['space', 'raw / treated'],
     ['P', 'play / pause'],
     ['0', 'restart'],
+    ['← →', 'prev / next cut'],
+    ['L', 'loop this shot'],
     ['[ ]', 'pixel size'],
     ['R', 'record'],
     ['S', 'still'],
@@ -318,10 +323,19 @@ export function createStudio(cfg) {
   const fRecord = section(gui, 'Record', { tone: 'output', reset: false,
     desc: 'Saves the canvas at full size, without the panels or tracking overlay.' });
   tip(fRecord.add({ rec: () => toggleRecord() }, 'rec').name('● record  (R)'), 'Start or stop recording a video.');
+  tip(fRecord.add(ui, 'recordWhole').name('whole video, start to end').onChange(() => syncRecord()),
+    'Rewinds your clip and records it once through, stopping by itself at the end. Off: record a set number of seconds.');
+  tip(fRecord.add(ui, 'recordSound').name('with sound'), "Includes the clip's own sound (music) in the recording.");
   tip(fRecord.add({ still: () => (wantStill = true) }, 'still').name('save still  (S)'), 'Save the current frame as a PNG.');
-  tip(fRecord.add(ui, 'recordSeconds', 0, 60, 1).name('length (s)'), 'Stops by itself after this many seconds. 0 = until you press R again.');
+  const lengthCtl = tip(fRecord.add(ui, 'recordSeconds', 0, 60, 1).name('length (s)'), 'Stops by itself after this many seconds. 0 = until you press R again.');
   tip(fRecord.add(ui, 'recordFps', [24, 30, 60]).name('frame rate'), 'Frames per second of the recording.', { advanced: true });
-  tip(fRecord.add(ui, 'restartOnRecord').name('start clip from the top'), 'Rewind the clip when recording starts.', { advanced: true });
+  const restartCtl = tip(fRecord.add(ui, 'restartOnRecord').name('start clip from the top'), 'Rewind the clip when recording starts.', { advanced: true });
+  const syncRecord = () => {
+    const whole = ui.recordWhole && source.kind === 'video';
+    lengthCtl.show(!whole);
+    restartCtl.show(!whole);
+  };
+  syncs.push(syncRecord);
   if (!recorder.mime) flash('This browser cannot record the canvas');
 
   syncs.push(syncPalette);
@@ -491,6 +505,8 @@ export function createStudio(cfg) {
     try {
       await source.useFile(file);
       if (at && source.video) source.video.currentTime = at;
+      if (remember && source.hear) source.hear = true; // you dropped it: keep the sound on
+      watchVideo();
       restoreFraming();
       flash(file.name);
       if (remember) saveClip(file);
@@ -511,13 +527,42 @@ export function createStudio(cfg) {
     if (file) loadFile(file);
   });
 
-  function toggleRecord() {
+  // A whole take: rewind, record the clip once through, stop at its end.
+  let wholeTake = null;
+  async function toggleRecord() {
     if (recorder.recording) return recorder.stop();
-    if (ui.restartOnRecord) source.restart();
+    if (wholeTake) return; // still rewinding
+    const v = source.kind === 'video' ? source.video : null;
+    const audio = v && ui.recordSound ? source.audioTrack() : null;
     const name = `${cfg.id}_${ui.preset.replace(/^★ /, '').replace(/[^\w-]+/g, '-')}_${stamp()}`;
-    recorder.start({ fps: Number(ui.recordFps), seconds: ui.recordSeconds, filename: name });
+    const opts = { fps: Number(ui.recordFps), seconds: ui.recordSeconds, filename: name, audio };
+    if (v && ui.recordWhole) {
+      const end = () => recorder.stop();
+      wholeTake = { v, end };
+      setLoopShot(false);
+      v.pause();
+      v.loop = false;
+      await seekTo(0);
+      v.addEventListener('ended', end);
+      if (!recorder.start({ ...opts, seconds: 0 })) return finishWholeTake();
+      v.play();
+      return;
+    }
+    if (ui.restartOnRecord) source.restart();
+    recorder.start(opts);
   }
-  recorder.onchange = (on) => document.body.classList.toggle('recording', on);
+  function finishWholeTake() {
+    if (!wholeTake) return;
+    const { v, end } = wholeTake;
+    wholeTake = null;
+    v.removeEventListener('ended', end);
+    v.loop = true;
+    if (source.video === v && v.paused) v.play();
+  }
+  recorder.onchange = (on) => {
+    document.body.classList.toggle('recording', on);
+    if (!on) finishWholeTake();
+  };
 
   window.addEventListener('keydown', (e) => {
     if (['INPUT', 'SELECT', 'TEXTAREA'].includes(e.target.tagName) || e.metaKey || e.ctrlKey) return;
@@ -525,6 +570,13 @@ export function createStudio(cfg) {
     if (k === ' ') { e.preventDefault(); ui.raw = !ui.raw; }
     else if (k === 'p') source.togglePlay();
     else if (k === '0') source.restart();
+    else if (k === 'arrowleft' || k === 'arrowright') {
+      e.preventDefault();
+      const dir = k === 'arrowleft' ? -1 : 1;
+      if (e.shiftKey) stepFrame(dir);
+      else jumpCut(dir);
+    }
+    else if (k === 'l') setLoopShot(!ui.loopShot);
     else if (k === '[') { params.pixel = Math.max(1, params.pixel - 1); refresh(); }
     else if (k === ']') { params.pixel = Math.min(24, params.pixel + 1); refresh(); }
     else if (k === 'r') toggleRecord();
@@ -595,19 +647,249 @@ export function createStudio(cfg) {
     const lum = new Float32Array(n);
     let sum = 0;
     let lumSum = 0;
+    let diffSum = 0;
+    let changed = 0;
+    let sx = 0, sy = 0, sxx = 0, syy = 0, sxy = 0; // for how alike the two pictures are
     for (let i = 0; i < n; i++) {
       const j = i * 4;
       lum[i] = (d[j] * 0.3 + d[j + 1] * 0.59 + d[j + 2] * 0.11) / 255;
-      const change = prevLum ? Math.min(1, Math.max(0, (Math.abs(lum[i] - prevLum[i]) - 0.02) * 8)) : 0;
+      const diff = prevLum ? Math.abs(lum[i] - prevLum[i]) : 0;
+      diffSum += diff;
+      if (diff > 0.1) changed++;
+      if (prevLum) {
+        const a = lum[i], b = prevLum[i];
+        sx += a; sy += b; sxx += a * a; syy += b * b; sxy += a * b;
+      }
+      const change = Math.min(1, Math.max(0, (diff - 0.02) * 8));
       motionMap[i] = Math.max(change, motionMap[i] * hold);
       motionBytes[i * 4] = motionMap[i] * 255;
       sum += motionMap[i];
       lumSum += lum[i];
     }
-    motionTex.needsUpdate = true;
     prevLum = lum;
     ctx.motionLevel = sum / n;
     ctx.meanBrightness = lumSum / n;
+
+    // A hard cut: most of the picture changes at once, far more than the usual frame to
+    // frame change. Movement there isn't movement, so it must not set the drawings off.
+    const meanDiff = diffSum / n;
+    // Either most cells change clearly, or part of it changes enormously (a dark corner
+    // can stay put across a cut). Both measured against how busy the shot has been.
+    const big = (changed / n > CUT.changed && meanDiff > Math.max(CUT.diff, diffAvg * CUT.spike))
+      || meanDiff > Math.max(CUT.bigDiff, diffAvg * CUT.bigSpike);
+    // ...and the layout of lights and darks no longer lines up. The same shot getting
+    // brighter or darker (auto exposure, a flash) changes a lot but still lines up.
+    const vx = sxx - (sx * sx) / n, vy = syy - (sy * sy) / n;
+    const alike = vx > 1e-6 && vy > 1e-6 ? (sxy - (sx * sy) / n) / Math.sqrt(vx * vy) : 0;
+    const isCut = big && alike < CUT.alike;
+    if (meanDiff > 0.002) diffAvg += (meanDiff - diffAvg) * 0.15; // frames that changed at all
+    cutStats = { meanDiff, changed: changed / n, diffAvg, alike };
+    if (isCut) onCut(performance.now() / 1000 < seekGuard ? null : frameTime);
+    motionTex.needsUpdate = true;
+  }
+
+  // ---- cuts, seeking and the timeline ------------------------------------
+  // Tuned on a 59 s, 52-cut edit: every cut found (cuts scored alike ≤ 0.42), none on
+  // handheld shake, fast movement or an exposure jump (alike 0.93).
+  const CUT = { changed: 0.35, diff: 0.08, spike: 1.8, bigDiff: 0.2, bigSpike: 3.5, alike: 0.6 };
+  let diffAvg = 0;
+  let cutStats = null;
+  let frameTime = 0; // media time of the frame on screen
+  let seekGuard = 0; // a seek looks like a cut; don't mark it as one
+  let cuts = []; // known cut times in the clip, seconds, sorted
+  let loopRange = null;
+
+  /** start over cleanly: no motion trail, no tracking or drawings carried across */
+  function onCut(at) {
+    motionMap?.fill(0);
+    motionBytes?.fill(0);
+    ctx.motionLevel = 0;
+    ctx.cut = true;
+    person.cut();
+    if (at == null || at < 0.1 || !source.video) return; // the clip starting over isn't a cut
+    if (!cuts.some((c) => Math.abs(c - at) < 0.2)) {
+      cuts.push(at);
+      cuts.sort((a, b) => a - b);
+      saveCuts();
+      drawTicks();
+    }
+    // looping a shot whose end we hadn't seen yet: that's its end
+    if (loopRange && at > loopRange[0] + 0.1 && at < loopRange[1]) {
+      loopRange[1] = at;
+      seekTo(loopRange[0]);
+    }
+  }
+
+  const cutsKey = () => `drawings:cuts:${source.label}:${source.video?.duration?.toFixed(2)}`;
+  function saveCuts() {
+    try { localStorage.setItem(cutsKey(), JSON.stringify(cuts.map((c) => +c.toFixed(3)))); } catch { /* full */ }
+  }
+  function loadCuts() {
+    try { cuts = JSON.parse(localStorage.getItem(cutsKey())) ?? []; } catch { cuts = []; }
+    drawTicks();
+  }
+
+  function shotAt(t) {
+    let a = 0;
+    let b = source.video?.duration || 0;
+    for (const c of cuts) {
+      if (c <= t + 0.01) a = c;
+      else { b = c; break; }
+    }
+    return [a, b];
+  }
+
+  function seekTo(t) {
+    const v = source.video;
+    if (!v) return Promise.resolve();
+    seekGuard = performance.now() / 1000 + 0.4;
+    return new Promise((resolve) => {
+      const done = () => { clearTimeout(timer); resolve(); };
+      const timer = setTimeout(done, 800);
+      v.addEventListener('seeked', done, { once: true });
+      v.currentTime = Math.max(0, Math.min(t, (v.duration || t) - 0.001));
+    });
+  }
+
+  function jumpCut(dir) {
+    const v = source.video;
+    if (!v) return;
+    const t = frameTime || v.currentTime;
+    const [a] = shotAt(t);
+    let to;
+    if (dir < 0) to = t - a > 0.4 ? a : shotAt(a - 0.05)[0];
+    else to = cuts.find((c) => c > t + 0.05);
+    if (to == null) return flash(cuts.length ? 'last shot' : 'no cuts found yet: play it through once');
+    if (ui.loopShot) loopRange = shotAt(to);
+    seekTo(to);
+  }
+
+  function stepFrame(dir) {
+    const v = source.video;
+    if (!v) return;
+    v.pause();
+    seekTo(v.currentTime + dir / 30);
+  }
+
+  function setLoopShot(on) {
+    ui.loopShot = on && !!source.video;
+    loopRange = ui.loopShot ? shotAt(frameTime || source.video.currentTime) : null;
+    timeline.loop.classList.toggle('on', ui.loopShot);
+  }
+
+  // Seeks (scrubbing, the clip looping round) and new clips reset like a cut.
+  let watched = null;
+  function watchVideo() {
+    const v = source.kind === 'video' ? source.video : null;
+    if (v === watched) return;
+    watched = v;
+    timeline.root.hidden = !v;
+    stage.reserveBottom = v ? 40 : 0;
+    stage.fit();
+    syncRecord();
+    if (!v) return;
+    v.addEventListener('seeked', () => {
+      seekGuard = Math.max(seekGuard, performance.now() / 1000 + 0.25);
+      prevLum = null;
+      onCut(null);
+    });
+    const onFrame = (now, meta) => {
+      if (source.video !== v) return;
+      frameTime = meta.mediaTime;
+      v.requestVideoFrameCallback(onFrame);
+    };
+    v.requestVideoFrameCallback?.(onFrame);
+    const ready = () => { loadCuts(); setLoopShot(false); };
+    if (v.readyState >= 1) ready();
+    else v.addEventListener('loadedmetadata', ready, { once: true });
+  }
+
+  const timeline = (() => {
+    const root = el('div', 'timeline');
+    root.hidden = true;
+    const play = el('button', 'tl-btn');
+    const time = el('span', 'tl-time');
+    const track = el('div', 'tl-track');
+    const ticks = el('div', 'tl-ticks');
+    const range = el('div', 'tl-range');
+    const head = el('div', 'tl-head');
+    track.append(range, ticks, head);
+    const shot = el('span', 'tl-shot');
+    const loop = el('button', 'tl-btn');
+    loop.textContent = 'loop shot';
+    loop.title = 'Loop the shot you are in (L). ← → jump between cuts, shift ← → one frame.';
+    const sound = el('button', 'tl-btn');
+    root.append(play, time, track, shot, loop, sound);
+    document.body.append(root);
+
+    play.onclick = () => source.togglePlay();
+    loop.onclick = () => setLoopShot(!ui.loopShot);
+    sound.onclick = () => { source.hear = !source.hear; };
+    track.title = 'Click or drag to scrub. Ticks are cuts found so far.';
+    let scrub = null;
+    const scrubTo = (e) => {
+      const v = source.video;
+      const r = track.getBoundingClientRect();
+      const t = Math.min(1, Math.max(0, (e.clientX - r.left) / r.width)) * (v?.duration || 0);
+      if (!v) return;
+      if (ui.loopShot) loopRange = shotAt(t);
+      seekTo(t);
+    };
+    track.addEventListener('pointerdown', (e) => {
+      if (!source.video) return;
+      track.setPointerCapture(e.pointerId);
+      scrub = { playing: !source.video.paused };
+      source.video.pause();
+      scrubTo(e);
+    });
+    track.addEventListener('pointermove', (e) => scrub && scrubTo(e));
+    const end = () => {
+      if (!scrub) return;
+      if (scrub.playing) source.video?.play();
+      scrub = null;
+    };
+    track.addEventListener('pointerup', end);
+    track.addEventListener('pointercancel', end);
+
+    // sits just under the canvas: as wide as it, but never too cramped to use
+    const place = () => {
+      const r = stage.canvas.getBoundingClientRect();
+      const colL = parseFloat(stage.canvas.style.marginLeft) || 0;
+      const colR = innerWidth - (parseFloat(stage.canvas.style.marginRight) || 0);
+      const w = Math.min(colR - colL - 24, Math.max(r.width, 560));
+      const mid = r.left + r.width / 2;
+      root.style.left = `${Math.max(colL + 12, Math.min(mid - w / 2, colR - 12 - w))}px`;
+      root.style.width = `${w}px`;
+      root.style.top = `${r.bottom + 8}px`;
+    };
+    new ResizeObserver(place).observe(stage.canvas);
+    addEventListener('resize', place);
+
+    const fmt = (t) => `${Math.floor(t / 60)}:${(t % 60).toFixed(1).padStart(4, '0')}`;
+    function update() {
+      const v = source.video;
+      if (!v || root.hidden) return;
+      const dur = v.duration || 0;
+      const t = v.currentTime;
+      play.textContent = v.paused ? '▶' : '❚❚';
+      time.textContent = `${fmt(t)} / ${fmt(dur)}`;
+      head.style.left = `${dur ? (t / dur) * 100 : 0}%`;
+      const i = cuts.filter((c) => c <= t + 0.01).length;
+      shot.textContent = cuts.length ? `shot ${i + 1} of ${cuts.length + 1}` : 'no cuts found yet';
+      sound.textContent = source.hear ? 'sound on' : 'sound off';
+      sound.classList.toggle('on', source.hear);
+      range.hidden = !loopRange;
+      if (loopRange && dur) {
+        range.style.left = `${(loopRange[0] / dur) * 100}%`;
+        range.style.width = `${((loopRange[1] - loopRange[0]) / dur) * 100}%`;
+      }
+    }
+    return { root, ticks, loop, update, place };
+  })();
+
+  function drawTicks() {
+    const dur = source.video?.duration || 0;
+    timeline.ticks.innerHTML = dur ? cuts.map((c) => `<i style="left:${(c / dur) * 100}%"></i>`).join('') : '';
   }
 
   function probeIndex(x, y) {
@@ -641,6 +923,12 @@ export function createStudio(cfg) {
     if (ui.aspect === 'source' && stage.sourceAspect !== source.aspect) stage.setAspect('source', source.aspect);
     ctx.time = t;
     ctx.dt = dt;
+    ctx.cut = false; // set for one frame when the footage cuts or jumps
+    watchVideo();
+    const lv = source.video;
+    if (loopRange && lv && !lv.paused && !lv.seeking
+      && (lv.currentTime >= loopRange[1] - 0.04 || lv.currentTime < loopRange[0] - 0.1)) seekTo(loopRange[0]);
+    timeline.update();
     if (layer) {
       if (!layer.instance) layer.init(ctx, stage.width, stage.height);
       layer.resize(stage.width, stage.height);
@@ -685,7 +973,7 @@ export function createStudio(cfg) {
       + (layer ? ` · motion ${ctx.motionLevel.toFixed(2)}` : '')
       + (wantsTracking() ? ` · ${person.status()}` : '');
     badge.textContent = recorder.recording
-      ? `● REC ${recorder.elapsed.toFixed(1)}s`
+      ? `● REC ${recorder.elapsed.toFixed(1)}s${wholeTake ? ` / ${wholeTake.v.duration.toFixed(1)}s` : ''}`
       : ui.raw ? 'RAW' : '';
     badge.className = `badge ${recorder.recording ? 'rec' : ui.raw ? 'raw' : ''}`;
   }
@@ -699,7 +987,8 @@ export function createStudio(cfg) {
     flashTimer = setTimeout(() => hud.classList.remove('flashing'), 2500);
   }
 
-  const api = { stage, source, look, gui, params, ui, person: person.api, applyPreset, refresh, loadFile };
+  const api = { stage, source, look, gui, params, ui, person: person.api, applyPreset, refresh, loadFile,
+    get cuts() { return cuts; }, get cutStats() { return cutStats; }, CUT };
   if (import.meta.env.DEV) window.studio = api; // poke at it from the console while iterating
   return api;
 }

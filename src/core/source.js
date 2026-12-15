@@ -190,6 +190,39 @@ export class Source {
     this.texture = tex;
   }
 
+  /**
+   * The clip's sound as a MediaStreamTrack, for recording. The first call (it must come
+   * from a click or key press) routes the clip's audio through Web Audio; after that
+   * `hear` decides whether you also hear it while you work.
+   */
+  audioTrack() {
+    const v = this.video;
+    if (!v || this.kind !== 'video') return null;
+    if (this.audio?.video !== v) {
+      this.audioCtx ??= new AudioContext();
+      const node = this.audioCtx.createMediaElementSource(v);
+      const out = this.audioCtx.createMediaStreamDestination();
+      const monitor = this.audioCtx.createGain();
+      monitor.gain.value = this.hearing ? 1 : 0;
+      node.connect(out);
+      node.connect(monitor).connect(this.audioCtx.destination);
+      v.muted = false; // a muted element feeds silence to Web Audio
+      this.audio = { video: v, out, monitor };
+    }
+    this.audioCtx.resume();
+    return this.audio.out.stream.getAudioTracks()[0] ?? null;
+  }
+
+  /** hear the clip's sound (call from a click or key press) */
+  set hear(on) {
+    this.hearing = on;
+    if (on) this.audioTrack();
+    if (this.audio) this.audio.monitor.gain.value = on ? 1 : 0;
+  }
+  get hear() {
+    return !!this.hearing;
+  }
+
   #makeVideo() {
     const video = document.createElement('video');
     video.muted = true;
@@ -218,6 +251,7 @@ export class Source {
       this.video.removeAttribute('src');
       this.video.srcObject = null;
       this.video = null;
+      this.audio = null;
     }
     if (this.stream) {
       this.stream.getTracks().forEach((t) => t.stop());

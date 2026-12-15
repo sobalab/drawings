@@ -123,8 +123,31 @@ export class Tracker {
     this.worker.postMessage({ type: 'frame', bitmap, w, h, subject: this.subject }, [bitmap]);
   }
 
+  /**
+   * A hard cut (or a seek): the old shot's outline and body points are wrong for the new
+   * one, so drop them now and take the next result as is instead of easing into it.
+   */
+  cut() {
+    this.lastKey = '';
+    this.stale = this.busy; // a frame from the old shot may still be in the worker
+    this.snap = true;
+    this.target = null;
+    this.poseTarget = null;
+    this.pose = null;
+    this.present = false;
+    this.coverage = 0;
+    this.inside = [];
+    this.edge = [];
+    if (this.mask) {
+      this.mask.fill(0);
+      this.bytes.fill(0);
+      this.texture.needsUpdate = true;
+    }
+  }
+
   #takeResult({ w, h, mask, pose, subject }) {
     this.busy = false;
+    if (this.stale) { this.stale = false; this.lastKey = ''; return; } // from before the cut
     const now = performance.now();
     const dt = this.lastResult ? Math.min(0.2, (now - this.lastResult) / 1000) : 1 / 30;
     this.lastResult = now;
@@ -142,7 +165,10 @@ export class Tracker {
    * of stepping, and settles the small jitter models have when nothing is moving.
    */
   tick(dt) {
+    const snap = this.snap && (this.target || this.poseTarget);
+    if (snap) { this.snap = false; dt = 10; } // first result after a cut: no easing
     if (this.target) this.#easeMask(dt);
+    if (snap) this.pose = null;
     this.#easePose(dt);
   }
 

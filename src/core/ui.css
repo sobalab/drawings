@@ -92,6 +92,72 @@ kbd {
 }
 .drop.on { opacity: 1; }
 
+/* ---- timeline (under a video) ---- */
+.timeline {
+  position: fixed;
+  height: 26px;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  color: var(--dim);
+  font-variant-numeric: tabular-nums;
+  user-select: none;
+}
+.timeline[hidden] { display: none; }
+.tl-btn {
+  font: inherit;
+  color: var(--ink);
+  background: #ffffff0d;
+  border: 1px solid #ffffff1f;
+  border-radius: 3px;
+  padding: 2px 8px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.tl-btn:hover { border-color: #ffffff44; }
+.tl-btn.on { color: var(--accent); border-color: var(--accent); }
+.tl-time { min-width: 92px; color: var(--ink); }
+.tl-shot { white-space: nowrap; }
+.tl-track {
+  position: relative;
+  flex: 1;
+  height: 18px;
+  cursor: pointer;
+  touch-action: none;
+}
+.tl-track::before { /* the line */
+  content: '';
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 8px;
+  height: 2px;
+  background: #ffffff1c;
+}
+.tl-ticks i {
+  position: absolute;
+  top: 4px;
+  width: 1px;
+  height: 10px;
+  background: #ffffff55;
+}
+.tl-range {
+  position: absolute;
+  top: 6px;
+  height: 6px;
+  background: color-mix(in srgb, var(--accent) 35%, transparent);
+}
+.tl-range[hidden] { display: none; }
+.tl-head {
+  position: absolute;
+  top: 1px;
+  width: 2px;
+  height: 16px;
+  margin-left: -1px;
+  background: var(--accent);
+}
+
+body.clean .timeline,
 body.clean .hud,
 body.clean .lil-gui.lil-root { display: none; }
 

@@ -47,10 +47,15 @@ Open the address it prints (normally http://localhost:5173), then pick a study. 
   - The person mask is a "selfie" model: it can mistake a close-up pet for a person. Pick *cat* for cat footage.
 - **Glow on everyday footage:** raise *Bloom → adaptive* so only what is brighter than its surroundings glows (eyes, glints, lamps), instead of every bright wall. The `everyday`, `night-glow` and `warm` presets are tuned this way.
 - **Switching studies:** click a tab at the top left, or press `1`–`9`. The clip you loaded comes with you and keeps playing from the same moment. It's remembered across reloads too, until you pick *demo scene* or *webcam*.
-- **Keys:** `space` raw / treated · `P` play / pause · `0` restart · `[` `]` pixel size · `R` record · `S` still PNG · `H` hide UI
+- **Edited videos (many shots, music):** a timeline sits under the canvas for any video: play/pause, scrub, *loop shot*, and *sound on/off* (what you hear while working).
+  - Cuts are found as the video plays and marked as ticks on the timeline. They are remembered for that file, so after one play-through you can jump straight between shots.
+  - At a cut, the motion trail and tracking start over, so a cut never sets off a burst and the outline doesn't slide from one shot to the next. *Spores → at a cut* fades the old spores out (default), clears them, or lets them carry on.
+  - A cut means the picture changes a lot and its lights and darks no longer line up. That catches jump cuts, but not exposure jumps, flashes or a shaky camera.
+  - `←` `→` jump to the previous / next cut, `shift ←` `→` step one frame, `L` loops the shot you're in.
+- **Keys:** `space` raw / treated · `P` play / pause · `0` restart · `[` `]` pixel size · `R` record · `S` still PNG · `H` hide UI · `← →` cuts · `L` loop shot
 - **Presets:** *save as…* keeps a preset in this browser (marked ★). *export json* downloads it. Drop the file into `presets/<study>/` and commit it, and it becomes a built-in preset.
 - Your current tweaks survive a reload.
-- **Recording:** MP4 (H.264) where the browser supports it, otherwise WebM. Output matches the frame: by default the clip's own shape (1920×1080 for your 4K clips, long side 1920), or 1080×1920 if you pick 9:16. Set the length under *Record*; 0 means record until you press `R` again.
+- **Recording:** MP4 (H.264) where the browser supports it, otherwise WebM. Output matches the frame: by default the clip's own shape (1920×1080 for your 4K clips, long side 1920), or 1080×1920 if you pick 9:16. With a video loaded, *whole video, start to end* (on by default) rewinds it, records it once through and stops at the end. *with sound* includes the clip's audio (MP4 with AAC). Turn *whole video* off to record a set number of seconds instead; 0 means until you press `R` again. Frames are captured live, so keep the tab in front while it records.
 
 ## Layout
 

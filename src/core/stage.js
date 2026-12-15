@@ -34,6 +34,7 @@ export function createStage(container) {
     width: 1080,
     height: 1920,
     aspectName: '9:16',
+    reserveBottom: 0, // px kept free under the canvas
     // name: a key of ASPECTS, or 'source' to match the footage (sourceAspect = width / height)
     setAspect(name, sourceAspect = 9 / 16) {
       const size = name === 'source' ? sizeFor(sourceAspect) : ASPECTS[name] ?? ASPECTS['9:16'];
@@ -52,12 +53,14 @@ export function createStage(container) {
     const panel = clean ? 0 : 340; // settings on the right (320 wide + its 15px inset)
     const side = clean ? 0 : 170; // study tabs and HUD on the left
     const availW = window.innerWidth - panel - side - margin * 2;
-    const availH = window.innerHeight - margin * 2;
+    const bottom = clean ? 0 : stage.reserveBottom; // the timeline under a video
+    const availH = window.innerHeight - margin * 2 - bottom;
     const s = Math.min(availW / stage.width, availH / stage.height);
     canvas.style.width = `${Math.floor(stage.width * s)}px`;
     canvas.style.height = `${Math.floor(stage.height * s)}px`;
     canvas.style.marginRight = `${panel}px`;
     canvas.style.marginLeft = `${side}px`;
+    canvas.style.marginBottom = `${bottom}px`;
   }
   stage.fit = fit;
   window.addEventListener('resize', fit);
