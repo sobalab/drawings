@@ -7,6 +7,7 @@ import { Presets, downloadBlob } from './presets.js';
 import { Recorder, stamp } from './record.js';
 import { STUDIES } from './studies.js';
 import { forgetClip, loadClip, loadClipTime, saveClip, saveClipTime } from './clipstore.js';
+import { createPerson } from './person.js';
 import './ui.css';
 
 /**
@@ -23,6 +24,7 @@ import './ui.css';
  * @param {(gui: GUI, params: object) => void} [cfg.addControls]  study-specific knobs
  * @param {object} [cfg.layer]     a drawn layer, e.g. p5Layer(sketch) from layer-p5.js, blended
  *        over the framed footage before the look
+ * @param {(params: object) => boolean} [cfg.wantsTracking]  turn person tracking on when this says so
  * @param {(ctx: object) => {texture: any, aspect: number} | void} [cfg.draw]
  *        Lower-level alternative to `layer`: per frame, return the texture to treat.
  */
@@ -51,6 +53,7 @@ export function createStudio(cfg) {
     paintMask: false,
     brush: 140,
     brushMode: 'hide',
+    showTracking: false,
   };
   params.aspect = ui.aspect;
   stage.setAspect(ui.aspect, source.aspect);
@@ -67,7 +70,7 @@ export function createStudio(cfg) {
     ['R', 'record'],
     ['S', 'still'],
     ['H', 'hide ui'],
-    ...(cfg.layer ? [['M', 'paint mask']] : []),
+    ...(cfg.layer ? [['M', 'paint mask'], ['T', 'show tracking']] : []),
     ...(cfg.hints ?? []),
   ]
     .map(([k, v]) => `<span><kbd>${k}</kbd> ${v}</span>`)
@@ -228,6 +231,11 @@ export function createStudio(cfg) {
     fLayer.add(ui, 'brush', 10, 600, 1).name('brush size');
     fLayer.add({ show: () => fillPaint('#fff') }, 'show').name('paint: show everywhere');
     fLayer.add({ hide: () => fillPaint('#000') }, 'hide').name('paint: hide everywhere');
+
+    // MediaPipe: where the person is, and their body points. Loads on first use.
+    const fTrack = gui.addFolder('Tracking');
+    fTrack.add(params, 'trackPerson').name('track person');
+    fTrack.add(ui, 'showTracking').name('show tracking  (T)');
   }
 
   const fRecord = gui.addFolder('Record');
@@ -444,6 +452,7 @@ export function createStudio(cfg) {
     else if (k === 's') wantStill = true;
     else if (k === 'h') { document.body.classList.toggle('clean'); stage.fit(); }
     else if (k === 'm' && cfg.layer) setPaint(!ui.paintMask);
+    else if (k === 't' && cfg.layer) { ui.showTracking = !ui.showTracking; refresh(); }
     else if (/^[1-9]$/.test(k)) goToStudy(Number(k) - 1);
   });
 
@@ -455,8 +464,12 @@ export function createStudio(cfg) {
   let lastT = performance.now() / 1000;
   let fps = 60;
   const layer = cfg.layer ?? null;
+  const person = createPerson(stage);
+  const wantsTracking = () => params.trackPerson || ui.showTracking
+    || String(params.maskMode).includes('person') || !!cfg.wantsTracking?.(params);
   const ctx = {
     stage, source, look, params, pointer, time: 0, dt: 0,
+    person: person.api,
     probe: null,
     /** footage brightness 0..1 at frame pixel (x, y) */
     brightness(x, y) {
@@ -549,6 +562,8 @@ export function createStudio(cfg) {
       layer.resize(stage.width, stage.height);
       ctx.probe = look.probe(source.texture, source.aspect, params, stage);
       readMotion(dt);
+      if (wantsTracking()) person.track(source, params, dt);
+      person.overlay(ui.showTracking && !document.body.classList.contains('clean'));
       await layer.update();
       pointer.pressed = pointer.released = false;
       if (params.filterFootage) {
@@ -561,6 +576,7 @@ export function createStudio(cfg) {
         look.renderOver(source.texture, source.aspect, layer.texture, params, stage, layer.blend, ui.raw, {
           motion: motionTex,
           paint: paintTex,
+          person: person.texture(),
         });
       }
     } else if (cfg.draw) {
@@ -579,7 +595,8 @@ export function createStudio(cfg) {
 
     const s = look.size;
     status.textContent = `${source.label} · grid ${s.lowW}×${s.lowH} · ${stage.width}×${stage.height} · ${Math.round(fps)} fps`
-      + (layer ? ` · motion ${ctx.motionLevel.toFixed(2)}` : '');
+      + (layer ? ` · motion ${ctx.motionLevel.toFixed(2)}` : '')
+      + (wantsTracking() ? ` · ${person.status()}` : '');
     badge.textContent = recorder.recording
       ? `● REC ${recorder.elapsed.toFixed(1)}s`
       : ui.raw ? 'RAW' : '';

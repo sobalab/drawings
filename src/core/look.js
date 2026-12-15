@@ -265,10 +265,10 @@ const OVER_FRAG = COMMON + COVER + /* glsl */ `
   uniform int uBlend;
   uniform bool uShowLayer;
   uniform float uOpacity;               // tone the drawing down
-  uniform int uMaskMode;                // 0 none, 1 light, 2 dark, 3 motion, 4 paint
+  uniform int uMaskMode;                // 0 none, 1 light, 2 dark, 3 motion, 4 paint, 5 person, 6 not person
   uniform float uMaskLo, uMaskHi;
   uniform bool uMaskInvert, uMaskShow;
-  uniform sampler2D uMotion, uPaint;
+  uniform sampler2D uMotion, uPaint, uPerson;
 
   // Where the drawing may show (0..1), sampled once per grid cell so edges stay pixelated.
   float maskAt(vec2 uv) {
@@ -281,6 +281,9 @@ const OVER_FRAG = COMMON + COVER + /* glsl */ `
       m = smoothstep(uMaskLo, uMaskHi, texture2D(uMotion, uv).r);
     } else if (uMaskMode == 4) {
       m = texture2D(uPaint, uv).r;
+    } else if (uMaskMode >= 5) {
+      m = smoothstep(uMaskLo, uMaskHi, texture2D(uPerson, uv).r);
+      if (uMaskMode == 6) m = 1.0 - m;
     }
     return uMaskInvert ? 1.0 - m : m;
   }
@@ -303,7 +306,7 @@ const OVER_FRAG = COMMON + COVER + /* glsl */ `
 `;
 
 const BLENDS = { add: 0, screen: 1, normal: 2 };
-const MASKS = { none: 0, light: 1, dark: 2, motion: 3, paint: 4 };
+const MASKS = { none: 0, light: 1, dark: 2, motion: 3, paint: 4, person: 5, 'not person': 6 };
 export const MASK_MODES = Object.keys(MASKS);
 const PATTERNS = { none: 0, bayer2: 1, bayer4: 2, bayer8: 3, noise: 4 };
 const MODES = { off: 0, ramp: 1, nearest: 2, levels: 3 };
@@ -377,6 +380,7 @@ export class Look {
       uMaskShow: { value: false },
       uMotion: { value: null },
       uPaint: { value: null },
+      uPerson: { value: null },
     });
     this.frameMat = shader(FRAME_FRAG, {
       uSrc: { value: null },
@@ -508,7 +512,7 @@ export class Look {
    * @param {THREE.Texture} layer   frame-sized, transparent (e.g. a p5 canvas)
    * @param {'add'|'screen'|'normal'} blend
    * @param {boolean} raw           hide the layer (A/B compare)
-   * @param {{motion?: THREE.Texture, paint?: THREE.Texture}} maps  textures for motion / paint masks
+   * @param {{motion?: THREE.Texture, paint?: THREE.Texture, person?: THREE.Texture}} maps  textures for the masks
    */
   renderOver(footage, srcAspect, layer, p, out, blend = 'add', raw = false, maps = {}) {
     if (layer && !raw) this.#treat(layer, [1, 1], 1, [0, 0], p, out, true);
@@ -529,8 +533,9 @@ export class Look {
     o.uShowLayer.value = !!layer && !raw;
     o.uOpacity.value = p.layerOpacity ?? 1;
     const mode = MASKS[p.maskMode] ?? 0;
-    const usable = mode !== 3 || maps.motion ? (mode !== 4 || maps.paint ? mode : 0) : 0;
-    o.uMaskMode.value = usable;
+    const need = { 3: maps.motion, 4: maps.paint, 5: maps.person, 6: maps.person };
+    // a mask whose map isn't there yet (tracking still loading) hides nothing rather than everything
+    o.uMaskMode.value = mode in need && !need[mode] ? 0 : mode;
     const soft = Math.max(0.005, p.maskSoftness ?? 0.2) / 2;
     o.uMaskLo.value = (p.maskThreshold ?? 0.5) - soft;
     o.uMaskHi.value = (p.maskThreshold ?? 0.5) + soft;
@@ -538,6 +543,7 @@ export class Look {
     o.uMaskShow.value = !!p.maskShow;
     o.uMotion.value = maps.motion ?? null;
     o.uPaint.value = maps.paint ?? null;
+    o.uPerson.value = maps.person ?? null;
     runPass(this.renderer, this.over, null);
   }
 
@@ -630,6 +636,7 @@ export const DEFAULT_LOOK = {
   maskSoftness: 0.2,
   maskInvert: false,
   maskShow: false,
+  trackPerson: false, // MediaPipe person mask + pose; also turns on by itself when something needs it
   fit: 'cover',
   zoom: 1,
   panX: 0,

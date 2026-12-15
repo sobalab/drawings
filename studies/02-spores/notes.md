@@ -1,5 +1,11 @@
 # 02 · spores — notes
 
+## 2026-12-14 · person tracking
+- MediaPipe selfie segmenter + pose lite, in a worker: drawing stays at 60 fps, tracking runs ~25–30 fps on the 4K clips.
+- New birth modes: body, outline, hands. *Flow around body* pushes spores out to the outline; *hands sweep* drags them along with moving hands.
+- `aura` preset: spores off the outline, hidden over the body (mask: not person). Reads well on the mirror clip; additive glow is weak over the bright wall.
+- The selfie model calls the cat close-up "person 85%". A cat-aware model (deeplab) would be the fix.
+
 ## 2026-12-14 · reacting to the video, clean footage
 - Footage is no longer filtered; only the spores get the look (crisp pixel sprites + dithered halo).
 - Spores are born from light, motion or both. More movement in the shot = more spores, and motion under a spore stirs it.
