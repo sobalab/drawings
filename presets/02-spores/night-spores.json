@@ -26,9 +26,11 @@
     "#c9f0a8",
     "#ffffff"
   ],
-  "rate": 45,
+  "rate": 20,
   "emitAbove": 0.55,
   "sporeColor": "#e9ffd9",
   "fromFootage": 0.2,
-  "hover": "repel"
+  "hover": "repel",
+  "emitFrom": "both",
+  "motionRate": 160
 }

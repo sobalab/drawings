@@ -16,12 +16,15 @@
   "ditherAmount": 1,
   "paletteMode": "levels",
   "levels": 6,
-  "rate": 35,
+  "rate": 10,
   "emitAbove": 0.7,
   "ambient": 0.05,
   "sporeColor": "#fff6e0",
   "fromFootage": 0.6,
   "size": 8,
   "halo": 0.3,
-  "hover": "repel"
+  "hover": "repel",
+  "emitFrom": "motion",
+  "motionRate": 320,
+  "motionKick": 900
 }

@@ -4,7 +4,7 @@
   --dim: #5d6660;
   --accent: #b6f29a;
   --rec: #ff4d4d;
-  --mono: ui-monospace, 'SF Mono', 'JetBrains Mono', Menlo, monospace;
+  --font: 'Helvetica Neue', Helvetica, Arial, sans-serif;
 }
 
 * { box-sizing: border-box; }
@@ -14,7 +14,7 @@ html, body {
   height: 100%;
   background: var(--bg);
   color: var(--ink);
-  font: 11px/1.5 var(--mono);
+  font: 12px/1.5 var(--font);
   overflow: hidden;
 }
 
@@ -39,8 +39,7 @@ body.recording .stage { box-shadow: 0 0 0 1px var(--rec), 0 30px 80px #000c; }
   display: grid;
   gap: 4px;
   pointer-events: none;
-  max-width: calc(50vw - 300px);
-  min-width: 220px;
+  width: 160px;
 }
 .hud-title {
   color: var(--ink);
@@ -71,7 +70,7 @@ kbd {
 .badge {
   position: fixed;
   top: 14px;
-  left: 16px;
+  right: 316px; /* just left of the settings panel; the tabs own the top-left */
   letter-spacing: 0.08em;
 }
 .badge.raw { color: #fff; }
@@ -105,7 +104,28 @@ body.clean .lil-gui.lil-root { display: none; }
   --number-color: var(--accent);
   --string-color: var(--accent);
   --title-background-color: #0a0c0e;
-  --font-family: var(--mono);
+  --font-family: var(--font);
   --font-size: 11px;
 }
 .lil-gui.lil-root { max-height: calc(100vh - 16px); overflow-y: auto; }
+
+/* ---- study tabs ---- */
+.tabs {
+  position: fixed;
+  top: 14px;
+  left: 16px;
+  display: grid;
+  gap: 2px;
+  z-index: 2;
+}
+.tab {
+  color: var(--dim);
+  text-decoration: none;
+  padding: 3px 8px 3px 4px;
+  border-radius: 3px;
+  white-space: nowrap;
+}
+.tab:hover { color: var(--ink); background: #ffffff08; }
+.tab.on { color: var(--accent); background: #b6f29a10; }
+.tab kbd { margin-right: 4px; }
+body.clean .tabs { display: none; }

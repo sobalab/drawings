@@ -60,20 +60,21 @@ const DOWNSAMPLE_FRAG = COMMON + COVER + /* glsl */ `
 
   void main() {
     vec2 cell = floor(gl_FragCoord.xy);
-    vec3 acc = vec3(0.0);
+    vec4 acc = vec4(0.0); // premultiplied rgb + alpha, so transparent layers average correctly
     for (float j = 0.0; j < 8.0; j++) {
       if (j >= uTaps) break;
       for (float i = 0.0; i < 8.0; i++) {
         if (i >= uTaps) break;
         vec2 outPx = (cell + (vec2(i, j) + 0.5) / uTaps) * uPx + uOffset;
         vec2 suv = coverUV(outPx / uOutSize);
-        vec3 s = texture2D(uSrc, suv).rgb;
+        vec4 s = texture2D(uSrc, suv);
         bool inside = all(greaterThanEqual(suv, vec2(0.0))) && all(lessThanEqual(suv, vec2(1.0)));
-        acc += inside ? s : vec3(0.0);
+        acc += inside ? vec4(s.rgb * s.a, s.a) : vec4(0.0);
       }
     }
-    vec3 c = acc / (uTaps * uTaps);
-    gl_FragColor = vec4(uGrade ? grade(c) : c, 1.0);
+    acc /= uTaps * uTaps;
+    vec3 c = acc.rgb / max(acc.a, 1e-5);
+    gl_FragColor = vec4((uGrade ? grade(c) : c) * acc.a, acc.a);
   }
 `;
 
@@ -145,6 +146,7 @@ const COMPOSITE_FRAG = COMMON + /* glsl */ `
   uniform vec3 uPal[${MAX_PALETTE}];
   uniform int uPalN;
   uniform float uLevels;
+  uniform bool uLayer;       // treating a transparent drawn layer instead of footage
 
   float bayer2(vec2 a) { a = floor(a); return fract(a.x / 2.0 + a.y * a.y * 0.75); }
   float bayer4(vec2 a) { return bayer2(0.5 * a) * 0.25 + bayer2(a); }
@@ -193,14 +195,31 @@ const COMPOSITE_FRAG = COMMON + /* glsl */ `
     return i / n;
   }
 
+  vec3 palettize(vec3 c, float t) {
+    if (uMode == 1) return ramp(luma(c), t);
+    if (uMode == 2) return nearest(c, t);
+    if (uMode == 3) return levels(c, t);
+    return clamp(c, 0.0, 1.0);
+  }
+
   void main() {
-    vec3 c = texture2D(uBase, vUv).rgb + texture2D(uBloom, vUv).rgb * uBloomTint * uBloomStrength;
+    vec4 base = texture2D(uBase, vUv);
+    vec3 glow = texture2D(uBloom, vUv).rgb * uBloomTint * uBloomStrength;
     float t = threshold(gl_FragCoord.xy);
-    vec3 o = clamp(c, 0.0, 1.0);
-    if (uMode == 1) o = ramp(luma(c), t);
-    else if (uMode == 2) o = nearest(c, t);
-    else if (uMode == 3) o = levels(c, t);
-    gl_FragColor = vec4(o, 1.0);
+    if (!uLayer) {
+      gl_FragColor = vec4(palettize(base.rgb + glow, t), 1.0);
+      return;
+    }
+    // Layer: solid where the dithered alpha says so, plus a stepped, dithered glow halo.
+    // Output is premultiplied so it can go straight over the footage.
+    float a = base.a;
+    vec3 col = palettize(base.rgb / max(a, 1e-4), t);
+    float solid = step(t, a);
+    // faint glow is dropped (otherwise the dither leaves a dot grid over the whole frame)
+    float gl = max(max(glow.r, glow.g), glow.b);
+    vec3 g = clamp(glow * smoothstep(0.04, 0.14, gl), 0.0, 1.0);
+    vec3 halo = floor(g * 5.0 + t * 0.98) / 5.0;
+    gl_FragColor = vec4(min(col * solid + halo, 1.0), solid);
   }
 `;
 
@@ -237,7 +256,55 @@ const FRAME_FRAG = COMMON + COVER + /* glsl */ `
   }
 `;
 
+// Clean footage at full resolution, with the treated (pixelated) layer blended on top.
+const OVER_FRAG = COMMON + COVER + /* glsl */ `
+  uniform sampler2D uSrc;
+  uniform sampler2D uLow;
+  uniform vec2 uLowSize, uOffset, uOutSize;
+  uniform float uPx;
+  uniform int uBlend;
+  uniform bool uShowLayer;
+  uniform float uOpacity;               // tone the drawing down
+  uniform int uMaskMode;                // 0 none, 1 light, 2 dark, 3 motion, 4 paint
+  uniform float uMaskLo, uMaskHi;
+  uniform bool uMaskInvert, uMaskShow;
+  uniform sampler2D uMotion, uPaint;
+
+  // Where the drawing may show (0..1), sampled once per grid cell so edges stay pixelated.
+  float maskAt(vec2 uv) {
+    float m = 1.0;
+    if (uMaskMode == 1 || uMaskMode == 2) {
+      float l = luma(texture2D(uSrc, coverUV(uv)).rgb);
+      m = smoothstep(uMaskLo, uMaskHi, l);
+      if (uMaskMode == 2) m = 1.0 - m;
+    } else if (uMaskMode == 3) {
+      m = smoothstep(uMaskLo, uMaskHi, texture2D(uMotion, uv).r);
+    } else if (uMaskMode == 4) {
+      m = texture2D(uPaint, uv).r;
+    }
+    return uMaskInvert ? 1.0 - m : m;
+  }
+
+  void main() {
+    vec2 suv = coverUV(gl_FragCoord.xy / uOutSize);
+    bool inside = all(greaterThanEqual(suv, vec2(0.0))) && all(lessThanEqual(suv, vec2(1.0)));
+    vec3 f = inside ? texture2D(uSrc, suv).rgb : vec3(0.0);
+    vec2 cell = floor((gl_FragCoord.xy - uOffset) / uPx);
+    float m = uMaskMode > 0 ? maskAt(((cell + 0.5) * uPx + uOffset) / uOutSize) : 1.0;
+    if (uShowLayer) {
+      vec4 l = texture2D(uLow, (cell + 0.5) / uLowSize) * (m * uOpacity);
+      if (uBlend == 0) f += l.rgb;
+      else if (uBlend == 1) f = 1.0 - (1.0 - f) * (1.0 - l.rgb);
+      else f = f * (1.0 - l.a) + l.rgb;
+    }
+    if (uMaskShow && uMaskMode > 0) f = mix(f, vec3(0.55, 0.1, 0.12), (1.0 - m) * 0.45); // hidden areas go red
+    gl_FragColor = vec4(clamp(f, 0.0, 1.0), 1.0);
+  }
+`;
+
 const BLENDS = { add: 0, screen: 1, normal: 2 };
+const MASKS = { none: 0, light: 1, dark: 2, motion: 3, paint: 4 };
+export const MASK_MODES = Object.keys(MASKS);
 const PATTERNS = { none: 0, bayer2: 1, bayer4: 2, bayer8: 3, noise: 4 };
 const MODES = { off: 0, ramp: 1, nearest: 2, levels: 3 };
 
@@ -288,6 +355,28 @@ export class Look {
       uPal: { value: Array.from({ length: MAX_PALETTE }, () => new THREE.Color()) },
       uPalN: { value: 2 },
       uLevels: { value: 6 },
+      uLayer: { value: false },
+    });
+    this.over = shader(OVER_FRAG, {
+      uSrc: { value: null },
+      uLow: { value: null },
+      uFrameScale: v2(),
+      uZoom: { value: 1 },
+      uPan: v2(),
+      uLowSize: v2(),
+      uOffset: v2(),
+      uOutSize: v2(),
+      uPx: { value: 1 },
+      uBlend: { value: 0 },
+      uShowLayer: { value: true },
+      uOpacity: { value: 1 },
+      uMaskMode: { value: 0 },
+      uMaskLo: { value: 0.4 },
+      uMaskHi: { value: 0.6 },
+      uMaskInvert: { value: false },
+      uMaskShow: { value: false },
+      uMotion: { value: null },
+      uPaint: { value: null },
     });
     this.frameMat = shader(FRAME_FRAG, {
       uSrc: { value: null },
@@ -384,30 +473,89 @@ export class Look {
    * @param {boolean} raw            bypass the look (A/B compare)
    */
   render(texture, srcAspect, p, out, raw = false) {
-    const r = this.renderer;
-    const d = this.down.uniforms;
-    d.uSrc.value = texture;
     const scale = frameScale(srcAspect, out.width / out.height, p.fit);
-    d.uFrameScale.value.set(...scale);
-    d.uZoom.value = p.zoom;
-    d.uPan.value.set(...clampPan(p, scale));
-    d.uOutSize.value.set(out.width, out.height);
-
     if (raw) {
+      const d = this.down.uniforms;
+      d.uSrc.value = texture;
+      d.uFrameScale.value.set(...scale);
+      d.uZoom.value = p.zoom;
+      d.uPan.value.set(...clampPan(p, scale));
+      d.uOutSize.value.set(out.width, out.height);
       d.uOffset.value.set(0, 0);
       d.uPx.value = 1;
       d.uTaps.value = 1;
       d.uGrade.value = false;
-      runPass(r, this.down, null);
+      runPass(this.renderer, this.down, null);
       return;
     }
+    this.#treat(texture, scale, p.zoom, clampPan(p, scale), p, out, false);
 
+    // nearest upscale to the frame
+    const s = this.size;
+    const u = this.up.uniforms;
+    u.uLow.value = this.out.texture;
+    u.uLowSize.value.set(s.lowW, s.lowH);
+    u.uOffset.value.copy(s.offset);
+    u.uPx.value = s.px;
+    runPass(this.renderer, this.up, null);
+  }
+
+  /**
+   * Footage stays untouched (full resolution, no grade); only the drawn layer gets the look,
+   * then it is blended over the footage.
+   * @param {THREE.Texture} footage
+   * @param {number} srcAspect      footage width / height
+   * @param {THREE.Texture} layer   frame-sized, transparent (e.g. a p5 canvas)
+   * @param {'add'|'screen'|'normal'} blend
+   * @param {boolean} raw           hide the layer (A/B compare)
+   * @param {{motion?: THREE.Texture, paint?: THREE.Texture}} maps  textures for motion / paint masks
+   */
+  renderOver(footage, srcAspect, layer, p, out, blend = 'add', raw = false, maps = {}) {
+    if (layer && !raw) this.#treat(layer, [1, 1], 1, [0, 0], p, out, true);
+    else this.#resize(out.width, out.height, Math.max(1, Math.round(p.pixel)));
+    const s = this.size;
+    const scale = frameScale(srcAspect, out.width / out.height, p.fit);
+    const o = this.over.uniforms;
+    o.uSrc.value = footage;
+    o.uLow.value = this.out.texture;
+    o.uFrameScale.value.set(...scale);
+    o.uZoom.value = p.zoom;
+    o.uPan.value.set(...clampPan(p, scale));
+    o.uLowSize.value.set(s.lowW, s.lowH);
+    o.uOffset.value.copy(s.offset);
+    o.uOutSize.value.set(out.width, out.height);
+    o.uPx.value = s.px;
+    o.uBlend.value = BLENDS[blend] ?? 0;
+    o.uShowLayer.value = !!layer && !raw;
+    o.uOpacity.value = p.layerOpacity ?? 1;
+    const mode = MASKS[p.maskMode] ?? 0;
+    const usable = mode !== 3 || maps.motion ? (mode !== 4 || maps.paint ? mode : 0) : 0;
+    o.uMaskMode.value = usable;
+    const soft = Math.max(0.005, p.maskSoftness ?? 0.2) / 2;
+    o.uMaskLo.value = (p.maskThreshold ?? 0.5) - soft;
+    o.uMaskHi.value = (p.maskThreshold ?? 0.5) + soft;
+    o.uMaskInvert.value = !!p.maskInvert;
+    o.uMaskShow.value = !!p.maskShow;
+    o.uMotion.value = maps.motion ?? null;
+    o.uPaint.value = maps.paint ?? null;
+    runPass(this.renderer, this.over, null);
+  }
+
+  // grade + downsample onto the grid → bloom → dither + palette, into this.out
+  #treat(texture, scale, zoom, pan, p, out, layerMode) {
+    const r = this.renderer;
     const px = Math.max(1, Math.round(p.pixel));
     this.#resize(out.width, out.height, px);
     const s = this.size;
     this.frameCount++;
 
     // 1. grade + downsample onto the grid
+    const d = this.down.uniforms;
+    d.uSrc.value = texture;
+    d.uFrameScale.value.set(...scale);
+    d.uZoom.value = zoom;
+    d.uPan.value.set(...pan);
+    d.uOutSize.value.set(out.width, out.height);
     d.uOffset.value.copy(s.offset);
     d.uPx.value = px;
     d.uTaps.value = Math.min(8, Math.max(2, px)); // dense sampling keeps fine texture (fur, grain) from crawling
@@ -466,19 +614,22 @@ export class Look {
     c.uPalN.value = Math.max(2, Math.min(MAX_PALETTE, p.paletteCount));
     for (let i = 0; i < MAX_PALETTE; i++) c.uPal.value[i].set(p.palette[i] ?? '#000000');
     c.uLevels.value = p.levels;
+    c.uLayer.value = layerMode;
     runPass(r, this.composite, this.out);
-
-    // 4. nearest upscale to the frame
-    const u = this.up.uniforms;
-    u.uLow.value = this.out.texture;
-    u.uLowSize.value.set(s.lowW, s.lowH);
-    u.uOffset.value.copy(s.offset);
-    u.uPx.value = px;
-    runPass(r, this.up, null);
   }
+
 }
 
 export const DEFAULT_LOOK = {
+  filterFootage: false, // the footage stays as shot; only drawn layers get the look
+  // drawn layer: tone down, size, and where it may show
+  layerOpacity: 1,
+  layerScale: 1,
+  maskMode: 'none',
+  maskThreshold: 0.5,
+  maskSoftness: 0.2,
+  maskInvert: false,
+  maskShow: false,
   fit: 'cover',
   zoom: 1,
   panX: 0,

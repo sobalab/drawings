@@ -17,7 +17,14 @@ Open the address it prints (normally http://localhost:5173), then pick a study. 
 
 - **Footage:** drag a video or image onto the page, or use *Source → open file… / webcam*. Without footage it runs a built-in demo scene. Keep your clips in `media/` (gitignored).
 - **Framing:** drag the canvas to pan, scroll to zoom, double-click to reset. *Frame → fit* switches between cover (crop to fill) and contain (letterbox), and *aspect → source* matches the clip. Each clip remembers its own framing, and presets don't change it.
+- **Your footage stays as shot.** Only drawn layers (spores, …) get the pixel grid, dither, palette and glow; they're blended over the clean, full-resolution clip. *Frame → filter footage too* treats the footage as well, if you ever want that.
+- **Layer panel** (studies with a drawn layer):
+  - *amount* tones the drawing down.
+  - *scale* sizes what's drawn.
+  - *mask* limits where it shows: over *light* or *dark* parts of the footage, where it *moves*, or where you *paint*.
+  - Press `M` to paint: drag hides, alt-drag (or *brush → show*) brings it back. *Show mask* tints hidden areas red. The painted mask lasts until you reload.
 - **Glow on everyday footage:** raise *Bloom → adaptive* so only what is brighter than its surroundings glows (eyes, glints, lamps), instead of every bright wall. The `everyday`, `night-glow` and `warm` presets are tuned this way.
+- **Switching studies:** click a tab at the top left, or press `1`–`9`. The clip you loaded comes with you and keeps playing from the same moment. It's remembered across reloads too, until you pick *demo scene* or *webcam*.
 - **Keys:** `space` raw / treated · `P` play / pause · `0` restart · `[` `]` pixel size · `R` record · `S` still PNG · `H` hide UI
 - **Presets:** *save as…* keeps a preset in this browser (marked ★). *export json* downloads it. Drop the file into `presets/<study>/` and commit it, and it becomes a built-in preset.
 - Your current tweaks survive a reload.
@@ -40,7 +47,7 @@ media/         your clips, not committed
 
 ## Adding a study
 
-Copy `studies/02-spores/` and change the sketch. A layer is a normal p5 instance-mode sketch (`p.setup`, `p.draw`) that gets a `ctx`:
+Copy `studies/02-spores/`, change the sketch, and add it to `src/core/studies.js` so it gets a tab and a number key. A layer is a normal p5 instance-mode sketch (`p.setup`, `p.draw`) that gets a `ctx`:
 
 | `ctx.` | what |
 |---|---|
@@ -49,5 +56,8 @@ Copy `studies/02-spores/` and change the sketch. A layer is a normal p5 instance
 | `pointer` | `{ x, y, inside, down, pressed, released }` in frame pixels |
 | `brightness(x, y)` | footage brightness 0..1 at a frame pixel |
 | `colorAt(x, y)` | footage colour `[r, g, b]` at a frame pixel |
+| `motion(x, y)` | how much the footage is moving there, 0..1 (held briefly, so it trails) |
+| `motionLevel` | overall movement in the shot, 0..1 |
+| `params.layerScale` | the Layer → scale knob; multiply your sizes by it |
 
 Don't call `createCanvas`: the canvas already exists at frame size. `p5Layer(sketch, { blend: 'add' | 'screen' | 'normal', interactive })` sets how the layer sits on the footage, and whether plain drags go to the sketch (shift-drag still pans).

@@ -45,16 +45,19 @@ export function createStage(container) {
     },
   };
 
-  // Fits the canvas into the window, leaving room for the settings panel on the right.
+  // Fits the canvas into the window, leaving room for the tabs (left) and settings (right).
   function fit() {
     const margin = 24;
-    const panel = document.body.classList.contains('clean') ? 0 : 300;
-    const availW = window.innerWidth - panel - margin * 2;
+    const clean = document.body.classList.contains('clean');
+    const panel = clean ? 0 : 300; // settings on the right
+    const side = clean ? 0 : 170; // study tabs and HUD on the left
+    const availW = window.innerWidth - panel - side - margin * 2;
     const availH = window.innerHeight - margin * 2;
     const s = Math.min(availW / stage.width, availH / stage.height);
     canvas.style.width = `${Math.floor(stage.width * s)}px`;
     canvas.style.height = `${Math.floor(stage.height * s)}px`;
     canvas.style.marginRight = `${panel}px`;
+    canvas.style.marginLeft = `${side}px`;
   }
   stage.fit = fit;
   window.addEventListener('resize', fit);

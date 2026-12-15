@@ -2,14 +2,18 @@ import { createStudio } from '../../src/core/studio.js';
 import { DEFAULT_LOOK } from '../../src/core/look.js';
 import { p5Layer } from '../../src/core/layer-p5.js';
 
-// Study 02: spores. Glowing motes rise out of the bright parts of the footage and
-// drift on a noise field. Press or drag on the canvas to release more; hovering pushes or
-// pulls them. Drawn in p5, then treated by the shared look like everything else.
+// Study 02: spores. Glowing motes come out of the footage itself: from its light, from
+// whatever moves, or both. More movement in the shot releases more of them, and motion
+// stirs the ones already floating. Press or drag to release more; hovering pushes or pulls.
+// Drawn in p5. Only the spores get the pixel look; the footage stays as shot.
 
 const SPORES = {
   seed: 7,
-  rate: 45, // spores per second emitted from the footage
-  emitAbove: 0.55, // only footage brighter than this emits
+  emitFrom: 'both', // light | motion | both: where in the footage spores are born
+  rate: 30, // spores per second, always
+  motionRate: 260, // extra spores per second at full movement in the shot
+  emitAbove: 0.55, // light: only footage brighter than this emits
+  motionKick: 700, // how hard movement in the footage stirs nearby spores
   ambient: 0.1, // share of spores that appear anywhere, bright or not
   size: 9, // core size in frame px (the grid is ~6 px, so 1–2 cells)
   sizeJitter: 0.6,
@@ -63,14 +67,23 @@ const sketch = (p, ctx) => {
     });
   }
 
-  // Look for a bright spot in the footage: a few random tries, weighted by brightness.
+  // How much a spot in the footage wants to give birth to a spore (0..1).
+  function birthScore(x, y) {
+    const light = Math.max(0, (ctx.brightness(x, y) - P.emitAbove) / (1 - P.emitAbove + 1e-3));
+    const move = ctx.motion(x, y);
+    if (P.emitFrom === 'light') return light;
+    if (P.emitFrom === 'motion') return move;
+    return Math.max(light, move);
+  }
+
+  // A few random tries, kept in proportion to the score: spores come from where the video is.
   function emitFromFootage() {
     if (p.random() < P.ambient) return spawn(p.random(p.width), p.random(p.height));
-    for (let i = 0; i < 14; i++) {
+    for (let i = 0; i < 16; i++) {
       const x = p.random(p.width);
       const y = p.random(p.height);
-      const b = ctx.brightness(x, y);
-      if (b > P.emitAbove && p.random() < (b - P.emitAbove) / (1 - P.emitAbove + 1e-3) + 0.15) return spawn(x, y);
+      const k = birthScore(x, y);
+      if (k > 0.04 && p.random() < k + 0.15) return spawn(x, y);
     }
   }
 
@@ -83,7 +96,7 @@ const sketch = (p, ctx) => {
     const pt = ctx.pointer;
     const s = p.width / 1080; // keep sizes and speeds in 1080-wide units on any aspect
 
-    carry += P.rate * dt;
+    carry += (P.rate + P.motionRate * Math.min(1, ctx.motionLevel * 4)) * dt;
     while (carry >= 1) { emitFromFootage(); carry--; }
     if (pt.pressed) for (let i = 0; i < P.burst; i++) spawn(pt.x + p.random(-30, 30) * s, pt.y + p.random(-30, 30) * s);
     if (pt.down) {
@@ -104,6 +117,13 @@ const sketch = (p, ctx) => {
       const a = p.noise(o.x * nz, o.y * nz, t * 0.15) * p.TWO_PI * 2;
       let ax = Math.cos(a) * P.drift * s;
       let ay = Math.sin(a) * P.drift * s - P.rise * s;
+
+      // movement in the footage under a spore stirs it: a lift plus a sideways shove
+      const m = ctx.motion(o.x, o.y);
+      if (m > 0.05) {
+        o.vx += p.random(-1, 1) * P.motionKick * m * s * dt;
+        o.vy -= P.motionKick * 0.6 * m * s * dt;
+      }
 
       if (pt.inside && P.hover !== 'off' && !pt.down) {
         const dx = o.x - pt.x, dy = o.y - pt.y;
@@ -129,10 +149,10 @@ const sketch = (p, ctx) => {
       const [r, g, b] = o.col;
       if (P.halo > 0) {
         p.fill(r, g, b, alpha * P.halo * 0.35);
-        p.circle(o.x, o.y, o.size * 3.2 * s);
+        p.circle(o.x, o.y, o.size * 3.2 * s * P.layerScale);
       }
       p.fill(r, g, b, alpha);
-      p.circle(o.x, o.y, o.size * s);
+      p.circle(o.x, o.y, o.size * s * P.layerScale); // Layer → scale sizes every spore
     }
     p.blendMode(p.BLEND);
   };
@@ -150,8 +170,11 @@ createStudio({
     for (const f of gui.folders) if (['Grade', 'Dither', 'Palette'].includes(f._title)) f.close();
     const f = gui.addFolder('Spores');
     f.add(params, 'seed', 1, 999, 1);
+    f.add(params, 'emitFrom', ['light', 'motion', 'both']).name('born from');
     f.add(params, 'rate', 0, 300, 1).name('per second');
-    f.add(params, 'emitAbove', 0, 1, 0.01).name('emit above');
+    f.add(params, 'motionRate', 0, 1000, 1).name('+ per second moving');
+    f.add(params, 'emitAbove', 0, 1, 0.01).name('light above');
+    f.add(params, 'motionKick', 0, 3000, 10).name('motion stirs');
     f.add(params, 'ambient', 0, 1, 0.01);
     f.add(params, 'size', 2, 40, 0.5);
     f.add(params, 'sizeJitter', 0, 1, 0.01).name('size jitter');

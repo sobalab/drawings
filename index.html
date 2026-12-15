@@ -5,34 +5,48 @@
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>drawings · motion studies</title>
     <style>
-      :root { --bg: #07080b; --ink: #c9d3c4; --dim: #5d6660; --accent: #b6f29a; --mono: ui-monospace, 'SF Mono', Menlo, monospace; }
-      html, body { margin: 0; background: var(--bg); color: var(--ink); font: 12px/1.6 var(--mono); }
-      main { max-width: 720px; margin: 0 auto; padding: 72px 28px; }
+      :root { --bg: #07080b; --ink: #c9d3c4; --dim: #5d6660; --accent: #b6f29a; --font: 'Helvetica Neue', Helvetica, Arial, sans-serif; }
+      html, body { margin: 0; background: var(--bg); color: var(--ink); font: 12px/1.6 var(--font); }
+      main { max-width: 760px; margin: 0 auto; padding: 72px 28px; }
       h1 { font-size: 12px; font-weight: 400; letter-spacing: 0.08em; margin: 0 0 4px; }
       p.sub { color: var(--dim); margin: 0 0 48px; }
+      h2 { font-size: 11px; font-weight: 400; color: var(--dim); letter-spacing: 0.08em; margin: 40px 0 8px; }
       ol { list-style: none; padding: 0; margin: 0; border-top: 1px solid #ffffff14; }
       li { border-bottom: 1px solid #ffffff14; }
-      li a, li span { display: grid; grid-template-columns: 48px 160px 1fr; gap: 16px; padding: 14px 4px; color: inherit; text-decoration: none; }
-      li a:hover { background: #ffffff06; }
-      li a:hover .name { color: var(--accent); }
-      .n { color: var(--dim); }
-      .what { color: var(--dim); }
-      li.soon { opacity: 0.38; }
+      .row { display: grid; grid-template-columns: 40px minmax(110px, 160px) 1fr auto; gap: 16px; align-items: baseline; padding: 14px 4px; color: inherit; text-decoration: none; }
+      a.row:hover { background: #ffffff06; }
+      a.row:hover .name { color: var(--accent); }
+      .n, .what, .tag { color: var(--dim); }
+      .tag { font-size: 10px; letter-spacing: 0.06em; }
+      kbd { font: inherit; color: var(--ink); border: 1px solid #ffffff22; border-radius: 3px; padding: 0 4px; }
+      .soon .row { opacity: 0.45; cursor: default; }
+      @media (max-width: 560px) {
+        .row { grid-template-columns: 32px 1fr auto; }
+        .what { grid-column: 2 / -1; }
+      }
     </style>
   </head>
   <body>
     <main>
       <h1>DRAWINGS</h1>
-      <p class="sub">pixel-glow motion studies · practice canvas</p>
-      <ol>
-        <li><a href="studies/01-look/"><span class="n">01</span><span class="name">look</span><span class="what">pixel grid, bloom, dither and palette over footage</span></a></li>
-        <li><a href="studies/02-spores/"><span class="n">02</span><span class="name">spores</span><span class="what">motes rising from bright areas · drag to release (p5)</span></a></li>
-        <li class="soon"><span><span class="n">03</span><span>bloom-grow</span><span class="what">tap to sprout a glowing plant</span></span></li>
-        <li class="soon"><span><span class="n">04</span><span>leaf fall</span><span class="what">tumbling sprites that catch the light</span></span></li>
-        <li class="soon"><span><span class="n">05</span><span>motion-reactive</span><span class="what">glow only where the footage moves</span></span></li>
-        <li class="soon"><span><span class="n">06</span><span>edge light</span><span class="what">outlines that flare and fade</span></span></li>
-        <li class="soon"><span><span class="n">07</span><span>dither dissolve</span><span class="what">transition between two clips</span></span></li>
-      </ol>
+      <p class="sub">pixel-glow motion studies · practice canvas · inside a study, press <kbd>1</kbd>–<kbd>9</kbd> to switch</p>
+      <ol id="built"></ol>
+      <h2>PLANNED · NOT BUILT YET</h2>
+      <ol id="soon"></ol>
     </main>
+    <script type="module">
+      import { STUDIES, UPCOMING } from '/src/core/studies.js';
+      const row = (s, i, link) => `
+        <li class="${link ? '' : 'soon'}">
+          <${link ? `a class="row" href="studies/${s.id}/"` : 'div class="row"'}>
+            <span class="n">${s.id.slice(0, 2)}</span>
+            <span class="name">${s.name}</span>
+            <span class="what">${s.what}</span>
+            <span class="tag">${link ? `<kbd>${i + 1}</kbd>` : 'soon'}</span>
+          </${link ? 'a' : 'div'}>
+        </li>`;
+      document.getElementById('built').innerHTML = STUDIES.map((s, i) => row(s, i, true)).join('');
+      document.getElementById('soon').innerHTML = UPCOMING.map((s, i) => row(s, i, false)).join('');
+    </script>
   </body>
 </html>

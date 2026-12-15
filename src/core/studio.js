@@ -1,9 +1,12 @@
 import GUI from 'lil-gui';
+import * as THREE from 'three';
 import { ASPECTS, createStage } from './stage.js';
 import { Source } from './source.js';
-import { DITHER_PATTERNS, Look, MAX_PALETTE, PALETTE_MODES, clampPan, frameScale } from './look.js';
+import { DITHER_PATTERNS, Look, MASK_MODES, MAX_PALETTE, PALETTE_MODES, clampPan, frameScale } from './look.js';
 import { Presets, downloadBlob } from './presets.js';
 import { Recorder, stamp } from './record.js';
+import { STUDIES } from './studies.js';
+import { forgetClip, loadClip, loadClipTime, saveClip, saveClipTime } from './clipstore.js';
 import './ui.css';
 
 /**
@@ -45,6 +48,9 @@ export function createStudio(cfg) {
     recordSeconds: 6,
     recordFps: 60,
     restartOnRecord: true,
+    paintMask: false,
+    brush: 140,
+    brushMode: 'hide',
   };
   params.aspect = ui.aspect;
   stage.setAspect(ui.aspect, source.aspect);
@@ -61,18 +67,36 @@ export function createStudio(cfg) {
     ['R', 'record'],
     ['S', 'still'],
     ['H', 'hide ui'],
+    ...(cfg.layer ? [['M', 'paint mask']] : []),
     ...(cfg.hints ?? []),
   ]
     .map(([k, v]) => `<span><kbd>${k}</kbd> ${v}</span>`)
     .join('');
   const title = el('a', 'hud-title');
   title.href = '../../';
-  title.textContent = `← ${cfg.title}`;
+  title.textContent = '← all studies';
   hud.append(title, status, keys);
+
+  // Study tabs: click, or press 1–9. Your clip comes with you.
+  const tabs = el('nav', 'tabs');
+  STUDIES.forEach((st, i) => {
+    const a = el('a', st.id === cfg.id ? 'tab on' : 'tab');
+    a.href = `../${st.id}/`;
+    a.innerHTML = `<kbd>${i + 1}</kbd> ${st.id.slice(0, 2)} · ${st.name}`;
+    tabs.append(a);
+  });
+  const goToStudy = (n) => {
+    const st = STUDIES[n];
+    if (st && st.id !== cfg.id) location.href = `../${st.id}/`;
+  };
+  addEventListener('pagehide', () => {
+    if (source.video && source.kind === 'video') saveClipTime(source.label, source.video.currentTime);
+  });
+
   const badge = el('div', 'badge');
   const drop = el('div', 'drop');
   drop.textContent = 'drop a video or image';
-  root.append(hud, badge, drop);
+  root.append(tabs, hud, badge, drop);
 
   const fileInput = el('input');
   fileInput.type = 'file';
@@ -128,8 +152,8 @@ export function createStudio(cfg) {
   const fSource = gui.addFolder('Source');
   const sourceActions = {
     open: () => fileInput.click(),
-    webcam: () => source.useWebcam().then(restoreFraming, (e) => flash(e.message)),
-    demo: () => { source.useDemo(); restoreFraming(); },
+    webcam: () => source.useWebcam().then(() => { forgetClip(); restoreFraming(); }, (e) => flash(e.message)),
+    demo: () => { source.useDemo(); forgetClip(); restoreFraming(); },
   };
   fSource.add(sourceActions, 'open').name('open file…');
   fSource.add(sourceActions, 'webcam');
@@ -148,6 +172,7 @@ export function createStudio(cfg) {
   fFrame.add(params, 'panY', -1, 1, 0.001).name('pan y');
   fFrame.add({ reset: () => resetFraming() }, 'reset').name('reset framing');
   fFrame.add(params, 'pixel', 1, 24, 1).name('pixel size');
+  fFrame.add(params, 'filterFootage').name('filter footage too');
 
   const fGrade = gui.addFolder('Grade');
   fGrade.add(params, 'exposure', 0, 3, 0.01);
@@ -187,6 +212,23 @@ export function createStudio(cfg) {
   fPalette.add({ flip: () => { params.palette.splice(0, params.paletteCount, ...params.palette.slice(0, params.paletteCount).reverse()); refresh(); } }, 'flip').name('reverse order');
 
   cfg.addControls?.(gui, params);
+
+  if (cfg.layer) {
+    // Tone the drawing down, size it, and choose where it may show.
+    const fLayer = gui.addFolder('Layer');
+    fLayer.add(params, 'layerOpacity', 0, 1, 0.01).name('amount');
+    fLayer.add(params, 'layerScale', 0.25, 4, 0.01).name('scale');
+    fLayer.add(params, 'maskMode', MASK_MODES).name('mask');
+    fLayer.add(params, 'maskThreshold', 0, 1, 0.01).name('mask threshold');
+    fLayer.add(params, 'maskSoftness', 0, 1, 0.01).name('mask softness');
+    fLayer.add(params, 'maskInvert').name('invert mask');
+    fLayer.add(params, 'maskShow').name('show mask (red = hidden)');
+    fLayer.add(ui, 'paintMask').name('paint mask  (M)').onChange(setPaint);
+    fLayer.add(ui, 'brushMode', ['hide', 'show']).name('brush (alt flips)');
+    fLayer.add(ui, 'brush', 10, 600, 1).name('brush size');
+    fLayer.add({ show: () => fillPaint('#fff') }, 'show').name('paint: show everywhere');
+    fLayer.add({ hide: () => fillPaint('#000') }, 'hide').name('paint: hide everywhere');
+  }
 
   const fRecord = gui.addFolder('Record');
   fRecord.add(ui, 'recordSeconds', 0, 60, 1).name('seconds (0 = until R)');
@@ -230,10 +272,75 @@ export function createStudio(cfg) {
   stage.canvas.addEventListener('pointerleave', () => (pointer.inside = false));
   stage.canvas.addEventListener('pointermove', toFrame);
 
+  // Paint mask: a quarter-resolution canvas, white = drawing shows, black = hidden.
+  // In paint mode a drag hides, alt-drag brings it back, shift-drag still pans.
+  let paint = null;
+  let paintTex = null;
+  let stroke = null;
+  function ensurePaint() {
+    const w = Math.round(stage.width / 4);
+    const h = Math.round(stage.height / 4);
+    if (paint && paint.width === w && paint.height === h) return;
+    const next = document.createElement('canvas');
+    next.width = w;
+    next.height = h;
+    const g = next.getContext('2d');
+    g.fillStyle = '#fff';
+    g.fillRect(0, 0, w, h);
+    if (paint) g.drawImage(paint, 0, 0, w, h); // keep what you painted across aspect changes
+    paint = next;
+    paintTex?.dispose();
+    paintTex = new THREE.CanvasTexture(paint);
+    paintTex.minFilter = paintTex.magFilter = THREE.LinearFilter;
+    paintTex.generateMipmaps = false;
+  }
+  function fillPaint(color) {
+    ensurePaint();
+    const g = paint.getContext('2d');
+    g.fillStyle = color;
+    g.fillRect(0, 0, paint.width, paint.height);
+    paintTex.needsUpdate = true;
+    params.maskMode = 'paint';
+    refresh();
+  }
+  function paintTo(x, y, reveal) {
+    ensurePaint();
+    const k = paint.width / stage.width;
+    const g = paint.getContext('2d');
+    g.strokeStyle = reveal ? '#fff' : '#000';
+    g.lineCap = 'round';
+    g.lineWidth = ui.brush * k;
+    g.beginPath();
+    g.moveTo((stroke?.x ?? x) * k, (stroke?.y ?? y) * k);
+    g.lineTo(x * k + 0.01, y * k);
+    g.stroke();
+    stroke = { x, y };
+    paintTex.needsUpdate = true;
+  }
+  const reveals = (e) => (ui.brushMode === 'show') !== e.altKey;
+  function setPaint(on) {
+    ui.paintMask = on;
+    if (on) {
+      ensurePaint();
+      params.maskMode = 'paint';
+      params.maskShow = true;
+    } else {
+      params.maskShow = false;
+    }
+    stage.canvas.style.cursor = on ? 'crosshair' : '';
+    refresh();
+  }
+
   let drag = null;
   stage.canvas.addEventListener('pointerdown', (e) => {
     stage.canvas.setPointerCapture(e.pointerId);
     toFrame(e);
+    if (ui.paintMask && !e.shiftKey) {
+      stroke = null;
+      paintTo(pointer.x, pointer.y, reveals(e));
+      stroke = { x: pointer.x, y: pointer.y };
+      return;
+    }
     if (cfg.layer?.interactive && !e.shiftKey) {
       pointer.down = pointer.pressed = true;
       return;
@@ -241,8 +348,12 @@ export function createStudio(cfg) {
     drag = { x: e.clientX, y: e.clientY };
   });
   const endPointer = () => {
+    stroke = null;
     if (pointer.down) { pointer.down = false; pointer.released = true; }
   };
+  stage.canvas.addEventListener('pointermove', (e) => {
+    if (stroke) paintTo(pointer.x, pointer.y, reveals(e));
+  });
   stage.canvas.addEventListener('pointerup', endPointer);
   stage.canvas.addEventListener('pointercancel', endPointer);
   stage.canvas.addEventListener('pointermove', (e) => {
@@ -289,11 +400,13 @@ export function createStudio(cfg) {
   }
 
   // ---- input -------------------------------------------------------------
-  async function loadFile(file) {
+  async function loadFile(file, { remember = true, at = 0 } = {}) {
     try {
       await source.useFile(file);
+      if (at && source.video) source.video.currentTime = at;
       restoreFraming();
       flash(file.name);
+      if (remember) saveClip(file);
     } catch (e) {
       flash(e.message);
     }
@@ -330,7 +443,12 @@ export function createStudio(cfg) {
     else if (k === 'r') toggleRecord();
     else if (k === 's') wantStill = true;
     else if (k === 'h') { document.body.classList.toggle('clean'); stage.fit(); }
+    else if (k === 'm' && cfg.layer) setPaint(!ui.paintMask);
+    else if (/^[1-9]$/.test(k)) goToStudy(Number(k) - 1);
   });
+
+  // Pick up the clip from the last study (or the last visit), where you left it.
+  loadClip().then((file) => file && loadFile(file, { remember: false, at: loadClipTime(file.name) }));
 
   // ---- loop --------------------------------------------------------------
   let wantStill = false;
@@ -355,6 +473,46 @@ export function createStudio(cfg) {
       return [d[i], d[i + 1], d[i + 2]];
     },
   };
+  // Motion: how much each probe cell's brightness changed, held briefly so it reads as a
+  // trail rather than flicker (video often runs at 30 fps under a 60 fps loop).
+  let prevLum = null;
+  let motionMap = null;
+  let motionBytes = null;
+  let motionTex = null;
+  ctx.motionLevel = 0;
+  /** footage motion 0..1 at frame pixel (x, y) */
+  ctx.motion = (x, y) => {
+    const i = probeIndex(x, y);
+    return i < 0 || !motionMap ? 0 : motionMap[i >> 2];
+  };
+  function readMotion(dt) {
+    const pr = ctx.probe;
+    const n = pr.w * pr.h;
+    if (!motionMap || motionMap.length !== n) {
+      motionMap = new Float32Array(n);
+      prevLum = null;
+      motionBytes = new Uint8Array(n * 4);
+      motionTex?.dispose();
+      motionTex = new THREE.DataTexture(motionBytes, pr.w, pr.h, THREE.RGBAFormat, THREE.UnsignedByteType);
+      motionTex.minFilter = motionTex.magFilter = THREE.LinearFilter;
+    }
+    const hold = Math.exp(-dt * 5);
+    const d = pr.data;
+    const lum = new Float32Array(n);
+    let sum = 0;
+    for (let i = 0; i < n; i++) {
+      const j = i * 4;
+      lum[i] = (d[j] * 0.3 + d[j + 1] * 0.59 + d[j + 2] * 0.11) / 255;
+      const change = prevLum ? Math.min(1, Math.max(0, (Math.abs(lum[i] - prevLum[i]) - 0.02) * 8)) : 0;
+      motionMap[i] = Math.max(change, motionMap[i] * hold);
+      motionBytes[i * 4] = motionMap[i] * 255;
+      sum += motionMap[i];
+    }
+    motionTex.needsUpdate = true;
+    prevLum = lum;
+    ctx.motionLevel = sum / n;
+  }
+
   function probeIndex(x, y) {
     const pr = ctx.probe;
     if (!pr) return -1;
@@ -390,13 +548,28 @@ export function createStudio(cfg) {
       if (!layer.instance) layer.init(ctx, stage.width, stage.height);
       layer.resize(stage.width, stage.height);
       ctx.probe = look.probe(source.texture, source.aspect, params, stage);
+      readMotion(dt);
       await layer.update();
       pointer.pressed = pointer.released = false;
-      const framed = look.frame(source.texture, source.aspect, params, stage, layer);
-      look.render(framed, stage.width / stage.height, { ...params, fit: 'cover', zoom: 1, panX: 0, panY: 0 }, stage, ui.raw);
-    } else {
-      const input = cfg.draw?.(ctx) ?? { texture: source.texture, aspect: source.aspect };
+      if (params.filterFootage) {
+        // opt-in: treat footage and layer together
+        const framed = look.frame(source.texture, source.aspect, params, stage, layer);
+        look.render(framed, stage.width / stage.height, { ...params, fit: 'cover', zoom: 1, panX: 0, panY: 0 }, stage, ui.raw);
+      } else {
+        // default: footage as shot, only the drawing gets the look
+        if (params.maskMode === 'paint') ensurePaint();
+        look.renderOver(source.texture, source.aspect, layer.texture, params, stage, layer.blend, ui.raw, {
+          motion: motionTex,
+          paint: paintTex,
+        });
+      }
+    } else if (cfg.draw) {
+      const input = cfg.draw(ctx);
       look.render(input.texture, input.aspect, params, stage, ui.raw);
+    } else if (params.filterFootage) {
+      look.render(source.texture, source.aspect, params, stage, ui.raw);
+    } else {
+      look.renderOver(source.texture, source.aspect, null, params, stage);
     }
 
     if (wantStill) {
@@ -405,7 +578,8 @@ export function createStudio(cfg) {
     }
 
     const s = look.size;
-    status.textContent = `${source.label} · grid ${s.lowW}×${s.lowH} · ${stage.width}×${stage.height} · ${Math.round(fps)} fps`;
+    status.textContent = `${source.label} · grid ${s.lowW}×${s.lowH} · ${stage.width}×${stage.height} · ${Math.round(fps)} fps`
+      + (layer ? ` · motion ${ctx.motionLevel.toFixed(2)}` : '');
     badge.textContent = recorder.recording
       ? `● REC ${recorder.elapsed.toFixed(1)}s`
       : ui.raw ? 'RAW' : '';

@@ -26,7 +26,7 @@
     "#56626a",
     "#a9aaa4"
   ],
-  "rate": 25,
+  "rate": 20,
   "emitAbove": 0.6,
   "ambient": 0.25,
   "size": 11,
@@ -38,5 +38,7 @@
   "sporeColor": "#ffd27a",
   "fromFootage": 0.1,
   "hover": "attract",
-  "hoverForce": 700
+  "hoverForce": 700,
+  "emitFrom": "light",
+  "motionRate": 120
 }
