@@ -16,9 +16,12 @@ import './ui.css';
  * @param {object} cfg.defaults      full param set (look params + the study's own)
  * @param {Record<string, any>} cfg.presets   import.meta.glob of this study's preset JSON
  * @param {string} [cfg.defaultPreset]
+ * @param {[string, string][]} [cfg.hints]  extra [key, what it does] pairs for the HUD
  * @param {(gui: GUI, params: object) => void} [cfg.addControls]  study-specific knobs
+ * @param {object} [cfg.layer]     a drawn layer, e.g. p5Layer(sketch) from layer-p5.js, blended
+ *        over the framed footage before the look
  * @param {(ctx: object) => {texture: any, aspect: number} | void} [cfg.draw]
- *        Per frame, before the look. Return the frame to treat; default is the source as-is.
+ *        Lower-level alternative to `layer`: per frame, return the texture to treat.
  */
 const FRAMING = ['aspect', 'fit', 'zoom', 'panX', 'panY'];
 
@@ -58,6 +61,7 @@ export function createStudio(cfg) {
     ['R', 'record'],
     ['S', 'still'],
     ['H', 'hide ui'],
+    ...(cfg.hints ?? []),
   ]
     .map(([k, v]) => `<span><kbd>${k}</kbd> ${v}</span>`)
     .join('');
@@ -214,11 +218,33 @@ export function createStudio(cfg) {
   }
   const redraw = () => gui.controllersRecursive().forEach((c) => c.updateDisplay());
 
+  // Pointer in frame pixels (top-left origin, same as p5). Interactive layers get plain
+  // drags; everywhere else a drag pans. Shift-drag always pans.
+  const pointer = { x: 0, y: 0, inside: false, down: false, pressed: false, released: false };
+  const toFrame = (e) => {
+    const r = stage.canvas.getBoundingClientRect();
+    pointer.x = ((e.clientX - r.left) / r.width) * stage.width;
+    pointer.y = ((e.clientY - r.top) / r.height) * stage.height;
+  };
+  stage.canvas.addEventListener('pointerenter', () => (pointer.inside = true));
+  stage.canvas.addEventListener('pointerleave', () => (pointer.inside = false));
+  stage.canvas.addEventListener('pointermove', toFrame);
+
   let drag = null;
   stage.canvas.addEventListener('pointerdown', (e) => {
-    drag = { x: e.clientX, y: e.clientY };
     stage.canvas.setPointerCapture(e.pointerId);
+    toFrame(e);
+    if (cfg.layer?.interactive && !e.shiftKey) {
+      pointer.down = pointer.pressed = true;
+      return;
+    }
+    drag = { x: e.clientX, y: e.clientY };
   });
+  const endPointer = () => {
+    if (pointer.down) { pointer.down = false; pointer.released = true; }
+  };
+  stage.canvas.addEventListener('pointerup', endPointer);
+  stage.canvas.addEventListener('pointercancel', endPointer);
   stage.canvas.addEventListener('pointermove', (e) => {
     if (!drag) return;
     const r = stage.canvas.getBoundingClientRect();
@@ -240,7 +266,9 @@ export function createStudio(cfg) {
     clearTimeout(wheelTimer);
     wheelTimer = setTimeout(persist, 300);
   }, { passive: false });
-  stage.canvas.addEventListener('dblclick', resetFraming);
+  stage.canvas.addEventListener('dblclick', (e) => {
+    if (!cfg.layer?.interactive || e.shiftKey) resetFraming();
+  });
 
   function refresh() {
     gui.controllersRecursive().forEach((c) => c.updateDisplay());
@@ -308,10 +336,47 @@ export function createStudio(cfg) {
   let wantStill = false;
   let lastT = performance.now() / 1000;
   let fps = 60;
-  const ctx = { stage, source, look, params, time: 0, dt: 0 };
+  const layer = cfg.layer ?? null;
+  const ctx = {
+    stage, source, look, params, pointer, time: 0, dt: 0,
+    probe: null,
+    /** footage brightness 0..1 at frame pixel (x, y) */
+    brightness(x, y) {
+      const i = probeIndex(x, y);
+      if (i < 0) return 0;
+      const d = ctx.probe.data;
+      return Math.max(d[i], d[i + 1], d[i + 2]) / 255;
+    },
+    /** footage colour [r, g, b] 0..255 at frame pixel (x, y) */
+    colorAt(x, y) {
+      const i = probeIndex(x, y);
+      if (i < 0) return [0, 0, 0];
+      const d = ctx.probe.data;
+      return [d[i], d[i + 1], d[i + 2]];
+    },
+  };
+  function probeIndex(x, y) {
+    const pr = ctx.probe;
+    if (!pr) return -1;
+    const px = Math.floor((x / stage.width) * pr.w);
+    const py = pr.h - 1 - Math.floor((y / stage.height) * pr.h); // GL rows are bottom-up
+    if (px < 0 || py < 0 || px >= pr.w || py >= pr.h) return -1;
+    return (py * pr.w + px) * 4;
+  }
 
-  function frame() {
+  let busy = false;
+  async function frame() {
     requestAnimationFrame(frame);
+    if (busy) return; // a slow p5 frame never stacks up
+    busy = true;
+    try {
+      await step();
+    } finally {
+      busy = false;
+    }
+  }
+
+  async function step() {
     const t = performance.now() / 1000;
     const dt = Math.min(0.1, t - lastT);
     lastT = t;
@@ -321,9 +386,18 @@ export function createStudio(cfg) {
     if (ui.aspect === 'source' && stage.sourceAspect !== source.aspect) stage.setAspect('source', source.aspect);
     ctx.time = t;
     ctx.dt = dt;
-    const input = cfg.draw?.(ctx) ?? { texture: source.texture, aspect: source.aspect };
-    stage.renderer.setRenderTarget(null);
-    look.render(input.texture, input.aspect, params, stage, ui.raw);
+    if (layer) {
+      if (!layer.instance) layer.init(ctx, stage.width, stage.height);
+      layer.resize(stage.width, stage.height);
+      ctx.probe = look.probe(source.texture, source.aspect, params, stage);
+      await layer.update();
+      pointer.pressed = pointer.released = false;
+      const framed = look.frame(source.texture, source.aspect, params, stage, layer);
+      look.render(framed, stage.width / stage.height, { ...params, fit: 'cover', zoom: 1, panX: 0, panY: 0 }, stage, ui.raw);
+    } else {
+      const input = cfg.draw?.(ctx) ?? { texture: source.texture, aspect: source.aspect };
+      look.render(input.texture, input.aspect, params, stage, ui.raw);
+    }
 
     if (wantStill) {
       wantStill = false;

@@ -215,6 +215,29 @@ const UPSCALE_FRAG = COMMON + /* glsl */ `
   }
 `;
 
+// Frames the source onto the output (fit, zoom, pan) and blends a drawn layer over it.
+const FRAME_FRAG = COMMON + COVER + /* glsl */ `
+  uniform sampler2D uSrc;
+  uniform sampler2D uLayer;
+  uniform vec2 uOutSize;
+  uniform bool uHasLayer;
+  uniform int uBlend; // 0 add, 1 screen, 2 normal
+  void main() {
+    vec2 uv = gl_FragCoord.xy / uOutSize;
+    vec2 suv = coverUV(uv);
+    bool inside = all(greaterThanEqual(suv, vec2(0.0))) && all(lessThanEqual(suv, vec2(1.0)));
+    vec3 c = inside ? texture2D(uSrc, suv).rgb : vec3(0.0);
+    if (uHasLayer) {
+      vec4 l = texture2D(uLayer, uv);
+      if (uBlend == 0) c += l.rgb * l.a;
+      else if (uBlend == 1) c = 1.0 - (1.0 - c) * (1.0 - l.rgb * l.a);
+      else c = mix(c, l.rgb, l.a);
+    }
+    gl_FragColor = vec4(c, 1.0);
+  }
+`;
+
+const BLENDS = { add: 0, screen: 1, normal: 2 };
 const PATTERNS = { none: 0, bayer2: 1, bayer4: 2, bayer8: 3, noise: 4 };
 const MODES = { off: 0, ramp: 1, nearest: 2, levels: 3 };
 
@@ -225,7 +248,7 @@ export class Look {
   constructor(renderer) {
     this.renderer = renderer;
     this.size = { lowW: 0, lowH: 0, px: 0, outW: 0, outH: 0 };
-    this.frame = 0;
+    this.frameCount = 0;
 
     const v2 = () => ({ value: new THREE.Vector2() });
     this.down = shader(DOWNSAMPLE_FRAG, {
@@ -266,6 +289,16 @@ export class Look {
       uPalN: { value: 2 },
       uLevels: { value: 6 },
     });
+    this.frameMat = shader(FRAME_FRAG, {
+      uSrc: { value: null },
+      uLayer: { value: null },
+      uFrameScale: v2(),
+      uZoom: { value: 1 },
+      uPan: v2(),
+      uOutSize: v2(),
+      uHasLayer: { value: false },
+      uBlend: { value: 0 },
+    });
     this.up = shader(UPSCALE_FRAG, {
       uLow: { value: null },
       uLowSize: v2(),
@@ -291,6 +324,56 @@ export class Look {
     this.bloomA = makeTarget(lowW, lowH);
     this.bloomB = makeTarget(lowW, lowH);
     this.out = makeTarget(lowW, lowH, { filter: THREE.NearestFilter, type: THREE.UnsignedByteType });
+  }
+
+  /**
+   * Frames the source onto an output-sized target and blends a drawn layer over it.
+   * Feed the result to render() with UNFRAMED params (the framing is already applied).
+   */
+  frame(texture, srcAspect, p, out, layer = null) {
+    if (!this.frameRT || this.frameRT.width !== out.width || this.frameRT.height !== out.height) {
+      this.frameRT?.dispose();
+      this.frameRT = makeTarget(out.width, out.height);
+    }
+    const f = this.frameMat.uniforms;
+    const scale = frameScale(srcAspect, out.width / out.height, p.fit);
+    f.uSrc.value = texture;
+    f.uFrameScale.value.set(...scale);
+    f.uZoom.value = p.zoom;
+    f.uPan.value.set(...clampPan(p, scale));
+    f.uOutSize.value.set(out.width, out.height);
+    f.uHasLayer.value = !!layer?.texture;
+    f.uLayer.value = layer?.texture ?? null;
+    f.uBlend.value = BLENDS[layer?.blend] ?? 0;
+    runPass(this.renderer, this.frameMat, this.frameRT);
+    return this.frameRT.texture;
+  }
+
+  /**
+   * Reads back a small framed copy of the source so sketches can ask "how bright is the
+   * footage here?". Returns { w, h, data (RGBA bytes, bottom row first) }.
+   */
+  probe(texture, srcAspect, p, out, w = 72) {
+    const h = Math.max(1, Math.round((w * out.height) / out.width));
+    if (!this.probeRT || this.probeRT.width !== w || this.probeRT.height !== h) {
+      this.probeRT?.dispose();
+      this.probeRT = makeTarget(w, h, { type: THREE.UnsignedByteType });
+      this.probeData = new Uint8Array(w * h * 4);
+    }
+    const d = this.down.uniforms;
+    const scale = frameScale(srcAspect, out.width / out.height, p.fit);
+    d.uSrc.value = texture;
+    d.uFrameScale.value.set(...scale);
+    d.uZoom.value = p.zoom;
+    d.uPan.value.set(...clampPan(p, scale));
+    d.uOutSize.value.set(out.width, out.height);
+    d.uOffset.value.set(0, 0);
+    d.uPx.value = out.width / w;
+    d.uTaps.value = 3;
+    d.uGrade.value = false;
+    runPass(this.renderer, this.down, this.probeRT);
+    this.renderer.readRenderTargetPixels(this.probeRT, 0, 0, w, h, this.probeData);
+    return { w, h, data: this.probeData };
   }
 
   /**
@@ -322,7 +405,7 @@ export class Look {
     const px = Math.max(1, Math.round(p.pixel));
     this.#resize(out.width, out.height, px);
     const s = this.size;
-    this.frame++;
+    this.frameCount++;
 
     // 1. grade + downsample onto the grid
     d.uOffset.value.copy(s.offset);
@@ -377,7 +460,7 @@ export class Look {
     c.uBloomTint.value.set(p.bloomTint);
     c.uPattern.value = PATTERNS[p.dither] ?? 0;
     c.uDitherAmount.value = p.ditherAmount;
-    if (p.ditherAnimate) c.uDitherShift.value.set((this.frame * 3) % 8, (this.frame * 5) % 8);
+    if (p.ditherAnimate) c.uDitherShift.value.set((this.frameCount * 3) % 8, (this.frameCount * 5) % 8);
     else c.uDitherShift.value.set(0, 0);
     c.uMode.value = MODES[p.paletteMode] ?? 0;
     c.uPalN.value = Math.max(2, Math.min(MAX_PALETTE, p.paletteCount));

@@ -4,12 +4,14 @@ Practice canvas for pixel-glow motion studies: generative, interactive layers ov
 
 ## Run
 
+Needs Node 20.19 or newer.
+
 ```bash
 npm install
 npm run dev
 ```
 
-Open http://localhost:5173, then pick a study.
+Open the address it prints (normally http://localhost:5173), then pick a study. `npm run build` makes a static copy in `dist/`.
 
 ## Using a study
 
@@ -30,4 +32,22 @@ presets/NN-*/  built-in presets per study (JSON)
 media/         your clips, not committed
 ```
 
-To add a study, copy `studies/01-look/` and pass a `draw(ctx)` to `createStudio`. It renders your layers over `ctx.source.texture` and returns `{ texture, aspect }`. The look is applied after that, so new layers pick up the same pixel grid, dither and palette.
+## Stack
+
+- **three.js** runs the footage and the shared look (GPU shader passes), so 4K clips stay smooth.
+- **p5.js** draws the generative layers. Each p5 sketch draws on a transparent canvas the size of the frame, which is blended over the footage *before* the look, so drawn things get the same pixel grid, glow, dither and palette.
+- **lil-gui** for settings, **Vite** for the dev server.
+
+## Adding a study
+
+Copy `studies/02-spores/` and change the sketch. A layer is a normal p5 instance-mode sketch (`p.setup`, `p.draw`) that gets a `ctx`:
+
+| `ctx.` | what |
+|---|---|
+| `params` | the study's settings (look + your own knobs from `addControls`) |
+| `time`, `dt` | seconds; use `dt` for motion so recordings match playback |
+| `pointer` | `{ x, y, inside, down, pressed, released }` in frame pixels |
+| `brightness(x, y)` | footage brightness 0..1 at a frame pixel |
+| `colorAt(x, y)` | footage colour `[r, g, b]` at a frame pixel |
+
+Don't call `createCanvas`: the canvas already exists at frame size. `p5Layer(sketch, { blend: 'add' | 'screen' | 'normal', interactive })` sets how the layer sits on the footage, and whether plain drags go to the sketch (shift-drag still pans).

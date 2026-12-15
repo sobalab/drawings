@@ -27,16 +27,18 @@ drawings/
     stage.js            renderer, output size per aspect, fullscreen-pass helpers, seeded RNG
     source.js           input: demo scene, video or image (drag and drop), webcam
     look.js             the shared post pass: grade → pixel grid → bloom → dither → palette
-    studio.js           harness: GUI, presets, keys, HUD, A/B, record
+    studio.js           harness: GUI, presets, keys, HUD, A/B, record, layers
+    layer-p5.js         wraps a p5 sketch as a layer over the footage
     presets.js          built-in JSON presets plus ones saved in the browser
     record.js           MediaRecorder takes (MP4/WebM)
   studies/
     01-look/            index.html, main.js, notes.md
+    02-spores/          first p5 layer
   presets/01-look/      saved settings you like, one JSON file per preset
   media/                your clips (gitignored)
 ```
 
-**Stack I'd suggest:** Vite + three.js (or plain WebGL through `ogl` if you want it lighter) + `lil-gui`. Each study is a module that draws into the low-res scene. `look.js` is shared, so changing the palette or the dither changes every study at once.
+**Stack:** Vite (Node) + three.js for footage and the shared look + p5.js for drawn layers + lil-gui. Each study is a p5 sketch layered over the footage before the look. `look.js` is shared, so changing the palette or the dither changes every study at once.
 
 **Output:** Default to 9:16 (1080×1920) for reels. The canvas also supports 1:1 and 16:9.
 
